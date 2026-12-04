@@ -357,6 +357,29 @@ class IdleChannelCloseTestCase(LifecycleTestCase):
         self.assertFalse(self.client.is_closed)
 
 
+class SimultaneousChannelCloseTestCase(LifecycleTestCase):
+    """The broker and the client can close the channel at the same time.
+    See https://github.com/gmr/aiorabbit/issues/33
+
+    """
+    @testing.async_test
+    async def test_close_after_publish_to_missing_exchange(self):
+        await self.connect()
+        # The broker closes the channel while close() sends Channel.Close
+        await self.client.publish(self.uuid4(), 'routing-key', b'body')
+        await asyncio.wait_for(self.close(), 3)
+
+    @testing.async_test
+    async def test_channel_close_while_close_sent(self):
+        await self.connect()
+        self.client._set_state(client.STATE_CHANNEL_CLOSE_SENT)
+        self.client._on_frame(
+            1, commands.Channel.Close(404, 'NOT_FOUND', 60, 40))
+        self.assert_state(client.STATE_CHANNEL_CLOSE_SENT)
+        self.client._on_frame(1, commands.Channel.CloseOk())
+        self.assert_state(client.STATE_CHANNEL_CLOSEOK_RECEIVED)
+
+
 class CancelledRequestTestCase(LifecycleTestCase):
     """D13: a request cancelled before it is sent must not take the reply
     of the next request
