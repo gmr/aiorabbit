@@ -27,6 +27,15 @@ class ClusterTestCase(testing.ClientTestCase):
             await self.client.connect()
 
     @testing.async_test
+    async def test_failed_connect_keeps_url_order(self):
+        other_down_url = str(yarl.URL(self.down_url).with_port(2))
+        self.client = client.Client(
+            [self.down_url, other_down_url], loop=self.loop)
+        with self.assertRaises(OSError):
+            await self.client.connect()
+        self.assertEqual([url.port for url in self.client._urls], [1, 2])
+
+    @testing.async_test
     async def test_connect_and_reconnect_to_next_url(self):
         self.client = client.Client(
             [self.down_url, self.rabbitmq_url], loop=self.loop)

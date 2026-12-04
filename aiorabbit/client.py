@@ -1449,9 +1449,10 @@ class Client(state.StateManager):
                 # Close the failed attempt, also for the last URL, because
                 # the reconnect does not reset on errors as connect() does
                 self._reset()
+                # After a full cycle of rotations, the order is the start order
+                self._urls.append(self._urls.pop(0))
                 if attempt == 1:
                     raise
-                self._urls.append(self._urls.pop(0))
 
     async def _connect_to_url(self, lock_held: bool) -> None:
         self._set_state(STATE_CONNECTING)
