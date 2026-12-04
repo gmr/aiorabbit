@@ -7,10 +7,12 @@ class QueueTestCase(testing.ClientTestCase):
     @testing.async_test
     async def test_queue(self):
         queue = self.uuid4()
+        self.cleanup_queues.append(queue)
         exchange = 'amq.direct'
         routing_key = '#'
         await self.connect()
-        msg_count, consumer_count = await self.client.queue_declare(queue)
+        msg_count, consumer_count = await self.client.queue_declare(
+            queue, durable=True)
         self.assertEqual(msg_count, 0)
         self.assertEqual(consumer_count, 0)
         await self.client.queue_bind(queue, exchange, routing_key)
@@ -34,19 +36,21 @@ class QueueTestCase(testing.ClientTestCase):
     @testing.async_test
     async def test_queue_bind_missing_exchange(self):
         queue = self.uuid4()
+        self.cleanup_queues.append(queue)
         exchange = self.uuid4()
         routing_key = '#'
         await self.connect()
-        await self.client.queue_declare(queue)
+        await self.client.queue_declare(queue, durable=True)
         with self.assertRaises(exceptions.NotFound):
             await self.client.queue_bind(queue, exchange, routing_key)
-        await self.client.queue_delete(queue)
 
     @testing.async_test
     async def test_queue_declare(self):
         queue = self.uuid4()
+        self.cleanup_queues.append(queue)
         await self.connect()
-        msg_count, consumer_count = await self.client.queue_declare(queue)
+        msg_count, consumer_count = await self.client.queue_declare(
+            queue, durable=True)
         self.assertEqual(msg_count, 0)
         self.assertEqual(consumer_count, 0)
         msg_count, consumer_count = await self.client.queue_declare(
@@ -58,8 +62,7 @@ class QueueTestCase(testing.ClientTestCase):
                 queue, exclusive=True, auto_delete=True)
         with self.assertRaises(exceptions.PreconditionFailed):
             await self.client.queue_declare(
-                queue, auto_delete=True)
-        await self.client.queue_delete(queue)
+                queue, durable=True, auto_delete=True)
 
     @testing.async_test
     async def test_queue_declare_validation_errors(self):
@@ -109,10 +112,11 @@ class QueueTestCase(testing.ClientTestCase):
     @testing.async_test
     async def test_queue_unbind_missing_exchange(self):
         queue = self.uuid4()
+        self.cleanup_queues.append(queue)
         exchange = self.uuid4()
         routing_key = '#'
         await self.connect()
-        await self.client.queue_declare(queue)
+        await self.client.queue_declare(queue, durable=True)
         await self.client.queue_unbind(queue, exchange, routing_key)
 
     @testing.async_test

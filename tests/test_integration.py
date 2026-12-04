@@ -139,21 +139,24 @@ class ConsumeTestCase(testing.ClientTestCase):
     def setUp(self) -> None:
         super().setUp()
         self.queue = self.uuid4()
+        self.cleanup_queues.append(self.queue)
         self.exchange = 'amq.topic'
 
     async def rmq_setup(self):
         await self.connect()
-        await self.client.queue_declare(self.queue)
+        await self.client.queue_declare(self.queue, durable=True)
         await self.client.queue_bind(self.queue, self.exchange, '#')
         await self.client.qos_prefetch(1, True)
         messages = [self.uuid4().encode('utf-8') for _offset in range(0, 5)]
         for message in messages:
             await self.client.publish(self.exchange, self.queue, message)
 
-        msgs, _consumers = await self.client.queue_declare(self.queue)
+        msgs, _consumers = await self.client.queue_declare(
+            self.queue, durable=True)
         while msgs < len(messages):
             await asyncio.sleep(0.5)
-            msgs, consumers = await self.client.queue_declare(self.queue)
+            msgs, consumers = await self.client.queue_declare(
+                self.queue, durable=True)
         return messages
 
     @testing.async_test
@@ -164,7 +167,8 @@ class ConsumeTestCase(testing.ClientTestCase):
             await self.client.basic_ack(message.delivery_tag)
             if not messages:
                 break
-        msgs, _consumers = await self.client.queue_declare(self.queue)
+        msgs, _consumers = await self.client.queue_declare(
+            self.queue, durable=True)
         self.assertEqual(msgs, 0)
 
 
@@ -179,7 +183,8 @@ class ContextManagerConsumeTestCase(ConsumeTestCase):
                 await rabbitmq.basic_ack(message.delivery_tag)
                 if not messages:
                     break
-        msgs, _consumers = await self.client.queue_declare(self.queue)
+        msgs, _consumers = await self.client.queue_declare(
+            self.queue, durable=True)
         self.assertEqual(msgs, 0)
 
     @testing.async_test
@@ -197,7 +202,8 @@ class ContextManagerConsumeTestCase(ConsumeTestCase):
         with self.assertRaises(exceptions.ConnectionClosedException):
             await consume_messages()
 
-        msgs, _consumers = await self.client.queue_declare(self.queue)
+        msgs, _consumers = await self.client.queue_declare(
+            self.queue, durable=True)
         self.assertEqual(msgs, 0)
 
     @testing.async_test
@@ -215,5 +221,6 @@ class ContextManagerConsumeTestCase(ConsumeTestCase):
         with self.assertRaises(exceptions.ConnectionClosedException):
             await consume_messages()
 
-        msgs, _consumers = await self.client.queue_declare(self.queue)
+        msgs, _consumers = await self.client.queue_declare(
+            self.queue, durable=True)
         self.assertEqual(msgs, 0)
