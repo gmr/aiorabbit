@@ -234,7 +234,8 @@ class HeartbeatCheckTestCase(TestCase):
 class InvalidFrameTestCase(TestCase):
 
     def test_invalid_frame_state(self):
-        self.channel0.process(commands.Basic.Cancel('foo'))
+        with self.assertRaises(exceptions.AIORabbitException):
+            self.channel0.process(commands.Basic.Cancel('foo'))
         self.assert_state(state.STATE_EXCEPTION)
         self.assertIsInstance(self.channel0._exception,
                               exceptions.AIORabbitException)

@@ -48,7 +48,7 @@ class ContextManagerTestCase(testing.AsyncTestCase):
         async with aiorabbit.connect(
                 os.environ['RABBITMQ_URI'], loop=self.loop) as client_:
             self.assertFalse(client_.is_closed)
-            client_._state = client.STATE_CLOSED
+            client_._status = client._ConnectionStatus.CLOSED
         self.assertTrue(client_.is_closed)
         async with aiorabbit.connect(
                 os.environ['RABBITMQ_URI'], loop=self.loop) as client_:

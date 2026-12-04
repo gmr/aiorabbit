@@ -166,9 +166,10 @@ class Channel0(state.StateManager):
             self._transport.write(frame.marshal(heartbeat.Heartbeat(), 0))
             self._set_state(STATE_HEARTBEAT_SENT)
         else:
-            self._set_state(state.STATE_EXCEPTION,
-                            exceptions.AIORabbitException(
-                                'Unsupported Frame Passed to Channel0'))
+            exc = exceptions.AIORabbitException(
+                'Unsupported Frame Passed to Channel0')
+            self._set_state(state.STATE_EXCEPTION, exc)  # Wakes open()
+            raise exc  # The client marks the connection as failed
 
     async def open(self, transport: asyncio.Transport) -> bool:
         self._transport = transport
@@ -201,12 +202,6 @@ class Channel0(state.StateManager):
         self._last_heartbeat = 0
         self._transport: typing.Optional[asyncio.Transport] = None
         self.properties: dict = {}
-
-    @property
-    def is_closed(self) -> bool:
-        return self._state in [STATE_CLOSEOK_RECEIVED,
-                               STATE_CLOSEOK_SENT,
-                               state.STATE_EXCEPTION]
 
     def update_last_heartbeat(self) -> None:
         """Invoked by the client whenever traffic is received"""

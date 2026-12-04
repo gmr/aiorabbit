@@ -25,6 +25,7 @@ class ClusterTestCase(testing.ClientTestCase):
             [self.down_url, self.down_url], loop=self.loop)
         with self.assertRaises(OSError):
             await self.client.connect()
+        self.assertEqual(self.client._status, client._ConnectionStatus.CLOSED)
 
     @testing.async_test
     async def test_failed_connect_keeps_url_order(self):
@@ -41,6 +42,7 @@ class ClusterTestCase(testing.ClientTestCase):
             [self.down_url, self.rabbitmq_url], loop=self.loop)
         await self.connect()
         self.assertEqual(self.client._url.port, self.up_port)
+        self.assertEqual(self.client._status, client._ConnectionStatus.OPEN)
         # Reconnect starts with the URL that connected
         async with self.client._rpc_lock:
             await self.client._reconnect()
