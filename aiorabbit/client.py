@@ -1480,8 +1480,10 @@ class Client(state.StateManager):
             except asyncio.CancelledError:
                 # The cancelled attempt closes its own socket as its last
                 # step, also when the close() that cancelled it is
-                # cancelled before it can reset (#39)
-                self._reset()
+                # cancelled before it can reset. Not when a newer connect
+                # started, because the reset then closes that one (#39)
+                if self._connect_task is asyncio.current_task():
+                    self._reset()
                 raise
             except (OSError, asyncio.TimeoutError) as exc:
                 self._logger.warning('Failed to connect to %s:%s: %r',

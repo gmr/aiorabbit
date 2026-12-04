@@ -157,3 +157,27 @@ class ClusterTestCase(testing.ClientTestCase):
             server.close()
         self.assertIsNone(self.client._transport)
         self.assertTrue(self.client.is_closed)
+
+    @testing.async_test
+    async def test_cancelled_connect_keeps_newer_connect(self):
+        """A cancelled connect does not reset the client when a newer
+        connect owns it (#39)
+
+        """
+        server = await self.silent_server()
+        self.client = client.Client([self.silent_url], loop=self.loop)
+        try:
+            pending = self.loop.create_task(self.client.connect())
+            await asyncio.sleep(0.1)
+            stale = self.client._connect_task
+            newer = self.loop.create_future()
+            self.client._connect_task = newer  # As if connect() ran again
+            stale.cancel()
+            with self.assertRaises(exceptions.ConnectionClosedException):
+                await pending
+            self.assertIsNotNone(self.client._transport)
+            self.assertIs(self.client._connect_task, newer)
+        finally:
+            self.client._connect_task = None
+            self.client._reset()
+            server.close()
