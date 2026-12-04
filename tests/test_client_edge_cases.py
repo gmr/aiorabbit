@@ -92,6 +92,29 @@ class BasicRejectReceivedTestCase(testing.ClientTestCase):
         self.assertFalse(await future)
 
 
+class SingleConfirmationTestCase(testing.ClientTestCase):
+
+    @testing.async_test
+    async def test_single_ack_leaves_lower_tags_pending(self):
+        await self.connect()
+        first, second = self.loop.create_future(), self.loop.create_future()
+        self.client._delivery_tags.update({1: first, 2: second})
+        self.client._on_frame(1, commands.Basic.Ack(2, multiple=False))
+        self.assertTrue(await second)
+        self.assertFalse(first.done())
+        self.client._on_frame(1, commands.Basic.Nack(1, multiple=False))
+        self.assertFalse(await first)
+
+    @testing.async_test
+    async def test_multiple_ack_resolves_lower_tags(self):
+        await self.connect()
+        first, second = self.loop.create_future(), self.loop.create_future()
+        self.client._delivery_tags.update({1: first, 2: second})
+        self.client._on_frame(1, commands.Basic.Ack(2, multiple=True))
+        self.assertTrue(await first)
+        self.assertTrue(await second)
+
+
 class UnsupportedFrameOnFrameTestCase(testing.ClientTestCase):
 
     @testing.async_test
