@@ -1,13 +1,13 @@
 aiorabbit
 =========
-aiorabbit is an opinionated AsyncIO RabbitMQ client for `Python 3 <https://www.python.org/>`_ (3.7+).
+aiorabbit is an opinionated AsyncIO RabbitMQ client for `Python 3 <https://www.python.org/>`_ (3.11+).
 
 |Version| |Status| |Coverage| |License|
 
 Project Goals
 -------------
 - To create a simple, robust `RabbitMQ <https://rabbitmq.com>`_ client library for `AsyncIO <https://docs.python.org/3/library/asyncio.html>`_ development in Python 3.
-- To make use of new features and capabilities in Python 3.7+.
+- To make use of new features and capabilities in Python 3.11+.
 - Remove some complexity in using an `AMQP <https://en.wikipedia.org/wiki/Advanced_Message_Queuing_Protocol>`_ client by:
    - Abstracting away the AMQP channel and use it only as a protocol coordination mechanism inside the client.
    - Remove the `nowait <https://www.rabbitmq.com/amqp-0-9-1-reference.html#domain.no-wait>`_ keyword to ensure a single round-trip pattern of behavior for client usage.
@@ -83,7 +83,7 @@ ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 Python Versions Supported
 -------------------------
-3.7+
+3.11+
 
 .. |Version| image:: https://img.shields.io/pypi/v/aiorabbit.svg?
    :target: https://pypi.python.org/pypi/aiorabbit
