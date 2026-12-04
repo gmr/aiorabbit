@@ -3,10 +3,11 @@ the client state handling. Each test case names the defect it covers.
 
 """
 import asyncio
+from unittest import mock
 
 from pamqp import body, commands, header
 
-from aiorabbit import channel0, client, exceptions
+from aiorabbit import channel0, client, exceptions, state
 from . import testing
 
 
@@ -405,3 +406,81 @@ class CancelledRequestTestCase(LifecycleTestCase):
         self.client._reset_channel_state()
         self.assertIsNone(future.result())
         self.assertEqual(len(self.client._get_futures), 0)
+
+
+class PublishReconnectLockTestCase(LifecycleTestCase):
+    """D14: a reconnect that publish starts must hold the RPC lock, so that
+    a concurrent RPC does not use the connection while it opens
+
+    """
+    async def start_publish_that_waits(self) -> asyncio.Future:
+        await self.connect()
+        await self.client.confirm_select()
+        on_frame = self.client._on_frame
+
+        def drop_ack(channel, value):  # The confirmation never arrives
+            if not isinstance(value, commands.Basic.Ack):
+                on_frame(channel, value)
+
+        self.client._on_frame = drop_ack
+        task = asyncio.ensure_future(
+            self.client.publish('', self.uuid4(), b'test'))
+        deadline = self.loop.time() + 2
+        while not self.client._delivery_tags:
+            if task.done():
+                await task  # Raise the error of a publish that failed early
+            self.assertLess(self.loop.time(), deadline)
+            await asyncio.sleep(0.01)
+        return task
+
+    @testing.async_test
+    async def test_rpc_waits_for_publish_reconnect(self):
+        task = await self.start_publish_that_waits()
+        reconnect = self.client._reconnect
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def slow_reconnect():
+            started.set()
+            await release.wait()
+            await reconnect()
+
+        self.client._reconnect = slow_reconnect
+        self.client._transport.close()  # The socket fails
+        await asyncio.wait_for(started.wait(), 2)
+        declare = asyncio.ensure_future(self.declare())
+        await asyncio.sleep(0.05)
+        try:
+            self.assertFalse(declare.done())  # The RPC waits on the lock
+        finally:
+            release.set()
+        with self.assertRaises(exceptions.AIORabbitException):
+            await asyncio.wait_for(task, 2)
+        await asyncio.wait_for(declare, 2)
+        self.assertFalse(self.client.is_closed)
+
+    @testing.async_test
+    async def test_failed_connect_in_publish_reconnect_does_not_deadlock(self):
+        task = await self.start_publish_that_waits()
+        original_open = channel0.Channel0.open
+        opens = []
+
+        async def fail_first_open(ch0, transport):
+            result = await original_open(ch0, transport)
+            opens.append(ch0)
+            if len(opens) > 1:
+                return result
+            # The connect of the reconnect fails while publish holds the
+            # lock, so a second reconnect starts with the lock held
+            self.client._set_state(
+                state.STATE_EXCEPTION,
+                exceptions.ConnectionClosedException('Test failure'))
+            return False
+
+        with mock.patch.object(channel0.Channel0, 'open', fail_first_open):
+            self.client._transport.close()  # The socket fails
+            with self.assertRaises(exceptions.AIORabbitException):
+                await asyncio.wait_for(task, 2)
+        self.assertEqual(len(opens), 2)
+        self.assertFalse(self.client._rpc_lock.locked())
+        await asyncio.wait_for(self.declare(), 2)
+        self.assertFalse(self.client.is_closed)

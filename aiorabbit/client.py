@@ -1427,7 +1427,7 @@ class Client(state.StateManager):
         self._set_state(STATE_CLOSED)
         self._reset()
 
-    async def _connect(self) -> None:
+    async def _connect(self, lock_held: bool = False) -> None:
         self._set_state(STATE_CONNECTING)
         port = self._url.port
         if port is None:
@@ -1464,7 +1464,8 @@ class Client(state.StateManager):
         self._max_frame_size = float(self._channel0.max_frame_size)
         if await self._channel0.open(self._transport):
             return self._set_state(STATE_OPENED)
-        await self._wait_on_state(STATE_OPENED)  # To catch connection errors
+        # To catch connection errors
+        await self._wait_on_state(STATE_OPENED, lock_held=lock_held)
 
     @property
     def _connect_timeout(self) -> float:
@@ -1678,12 +1679,21 @@ class Client(state.StateManager):
             raise_on_channel_close: bool = False,
             lock_held: bool = False) -> int:
         """Process results from Client._send_rpc and Client._wait_on_state.
-        Set ``lock_held`` when the caller holds the RPC lock.
+        Set ``lock_held`` when the caller holds the RPC lock. The reconnect
+        and the channel recovery always run under the lock.
 
         """
         if exc:
             await asyncio.sleep(0.001)  # Let pending things happen
-            await self._reconnect()
+            if lock_held:
+                await self._reconnect()
+            else:
+                failed = self._channel0
+                async with self._rpc_lock:
+                    # Do not reconnect again if a different task did it
+                    # while this task waited on the lock
+                    if self._channel0 is failed:
+                        await self._reconnect()
             err = self._get_last_error()
             exc_class = exceptions.CLASS_MAPPING.get(
                 err[0], exceptions.UnknownError)
@@ -1705,9 +1715,10 @@ class Client(state.StateManager):
         return result
 
     async def _reconnect(self) -> None:
+        """Call it with the RPC lock held"""
         self._logger.debug('Reconnecting to RabbitMQ')
         self._reset()
-        await self._connect()
+        await self._connect(lock_held=True)
         await self._open_channel()
 
     def _reset(self) -> None:
@@ -1862,13 +1873,15 @@ class Client(state.StateManager):
             self._logger.debug('Writing frame: %r', value)
             self._transport.write(frame.marshal(value, self._channel))
 
-    async def _wait_on_state(self, *args: int) -> int:
+    async def _wait_on_state(self, *args: int,
+                             lock_held: bool = False) -> int:
         args = list(args) + [STATE_CHANNEL_CLOSE_RECEIVED]
         try:
             result = await super()._wait_on_state(*args)
         except exceptions.AIORabbitException as exc:
             if isinstance(exc, self.CONNECTING_EXCEPTIONS):
                 raise
-            await self._post_wait_on_state(exc=exc)
+            await self._post_wait_on_state(exc=exc, lock_held=lock_held)
         else:
-            return await self._post_wait_on_state(result)
+            return await self._post_wait_on_state(
+                result, lock_held=lock_held)
