@@ -562,7 +562,12 @@ class Client(state.StateManager):
             if self._exception:
                 raise self._exception
             if not self.is_closed and consumer_tag in self._consumers:
-                await self.basic_cancel(consumer_tag)
+                try:
+                    await self.basic_cancel(consumer_tag)
+                except exceptions.ConnectionClosedException:
+                    # The connection closed while the cancel waited for
+                    # the RPC lock, and the consumer ended with it (#32)
+                    pass
 
     async def publish(self,
                       exchange: str = 'amq.direct',

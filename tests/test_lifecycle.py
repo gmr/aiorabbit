@@ -199,6 +199,24 @@ class ConsumerLifecycleTestCase(LifecycleTestCase):
         self.assertFalse(self.client.is_closed)
 
     @testing.async_test
+    async def test_consume_closed_while_client_closes(self):
+        """A loop that breaks out of consume() does not close the
+        generator. The event loop closes it later, which can be while
+        close() runs. See https://github.com/gmr/aiorabbit/issues/32
+
+        """
+        await self.connect()
+        await self.declare(self.queue)
+        await self.client.publish('', self.queue, b'test')
+        consumer = self.client.consume(self.queue)
+        await asyncio.wait_for(consumer.__anext__(), 2)
+        closing = asyncio.ensure_future(self.client.close())
+        await asyncio.sleep(0)  # close() holds the RPC lock
+        await asyncio.wait_for(consumer.aclose(), 2)
+        await asyncio.wait_for(closing, 2)
+        self.assertTrue(self.client.is_closed)
+
+    @testing.async_test
     async def test_consume_drops_unacked_deliveries_of_closed_channel(self):
         await self.connect()
         await self.declare(self.queue)
