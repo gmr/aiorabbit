@@ -357,6 +357,7 @@ class Client(state.StateManager):
         self._on_message_return: typing.Optional[typing.Callable] = on_return
         self._pending_consumers: typing.Deque[
             (asyncio.Future, typing.Callable)] = collections.deque([])
+        self._channel_generation = 0  # Increments when a channel ends
         self._protocol: typing.Optional[asyncio.Protocol] = None
         self._publisher_confirms = False
         self._rpc_lock = asyncio.Lock()
@@ -410,10 +411,10 @@ class Client(state.StateManager):
     async def close(self) -> None:
         """Close the client connection to the server"""
         async with self._close_lock:
-            self._publisher_confirms = False
             if self.is_closed or not self._channel0 or not self._transport:
                 self._logger.warning(
                     'Close called when connection is not open')
+                self._publisher_confirms = False
                 self._reset()
                 return
             if self._channel_open.is_set():
@@ -421,6 +422,9 @@ class Client(state.StateManager):
                     commands.Channel.Close(200, 'Client Requested', 0, 0),
                     STATE_CHANNEL_CLOSE_SENT,
                     STATE_CHANNEL_CLOSEOK_RECEIVED)
+            # Clear it after the channel closes, because a cancelled close
+            # keeps the channel in confirm mode
+            self._publisher_confirms = False
             await self._close()
 
     @property
@@ -530,9 +534,10 @@ class Client(state.StateManager):
 
         """
         messages = asyncio.Queue()
+        # put_nowait queues a delivery before a later cancel is processed
         consumer_tag = await self.basic_consume(
-            queue, no_local, no_ack, exclusive, arguments,
-            lambda m: self._execute_callback(messages.put, m))
+            queue, no_local, no_ack, exclusive, arguments, messages.put_nowait)
+        generation = self._channel_generation
         try:
             while True:
                 # Yield the buffered messages before the generator ends
@@ -544,8 +549,11 @@ class Client(state.StateManager):
                         messages.get(), timeout=0.1)
                 except asyncio.TimeoutError:
                     continue
-                else:
-                    yield msg
+                # Delivery tags end with their channel, so do not yield
+                # buffered deliveries that need an ack on a new channel
+                if not no_ack and generation != self._channel_generation:
+                    break
+                yield msg
         finally:
             if self._exception:
                 raise self._exception
@@ -1703,6 +1711,8 @@ class Client(state.StateManager):
         self._blocked.clear()
         self._channel = 0
         self._channel_open.clear()
+        if self._channel0:  # Stop its heartbeat timer
+            self._channel0.reset()
         self._channel0 = None
         self._connected.clear()
         self._exception = None
@@ -1730,6 +1740,7 @@ class Client(state.StateManager):
         ``None``. No reply comes for a pending consume.
 
         """
+        self._channel_generation += 1
         self._set_delivery_tag_result(self._delivery_tag, False)
         while self._get_futures:
             self._set_get_result(None)

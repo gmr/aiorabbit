@@ -59,6 +59,14 @@ class TransportCleanupTestCase(LifecycleTestCase):
         self.assertTrue(transport.is_closing())
 
     @testing.async_test
+    async def test_reset_cancels_heartbeat_timer(self):
+        await self.connect()
+        timer = self.client._channel0._heartbeat_timer
+        self.assertIsNotNone(timer)
+        self.client._reset()
+        self.assertTrue(timer.cancelled())
+
+    @testing.async_test
     async def test_close_when_closed_closes_transport(self):
         await self.connect()
         transport = self.client._transport
@@ -118,6 +126,18 @@ class PublisherConfirmsLifecycleTestCase(LifecycleTestCase):
             await task
 
     @testing.async_test
+    async def test_cancelled_close_keeps_confirms(self):
+        await self.connect()
+        await self.client.confirm_select()
+        async with self.client._rpc_lock:  # close waits on the lock
+            task = asyncio.ensure_future(self.client.close())
+            await asyncio.sleep(0.01)
+            task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertTrue(await self.publish())
+
+    @testing.async_test
     async def test_publish_raises_when_never_connected(self):
         with self.assertRaises(exceptions.ConnectionClosedException):
             await self.client.publish('', self.uuid4(), b'test')
@@ -174,6 +194,25 @@ class ConsumerLifecycleTestCase(LifecycleTestCase):
         self.assertFalse(self.client.is_closed)
 
     @testing.async_test
+    async def test_consume_drops_unacked_deliveries_of_closed_channel(self):
+        await self.connect()
+        await self.declare(self.queue)
+        await self.client.publish('', self.queue, b'first')
+        await self.client.publish('', self.queue, b'second')
+        received = []
+
+        async def consume():
+            async for msg in self.client.consume(self.queue):
+                received.append(msg.body)
+                await asyncio.sleep(0.1)  # The second delivery is buffered
+                with self.assertRaises(exceptions.NotFound):
+                    await self.client.queue_declare(
+                        self.uuid4(), passive=True)
+
+        await asyncio.wait_for(consume(), 2)
+        self.assertEqual(received, [b'first'])
+
+    @testing.async_test
     async def test_consume_ends_on_server_cancel(self):
         """D11"""
         await self.connect()
@@ -186,10 +225,13 @@ class ConsumerLifecycleTestCase(LifecycleTestCase):
                 pass  # pragma: nocover
 
         task = asyncio.ensure_future(consume())
-        await asyncio.sleep(0.1)
-        await other.queue_delete(self.queue)
-        await other.close()
-        await asyncio.wait_for(task, 2)
+        try:
+            await asyncio.sleep(0.1)
+            await other.queue_delete(self.queue)
+            await asyncio.wait_for(task, 2)
+        finally:
+            task.cancel()  # Does nothing when the task is done
+            await other.close()
         self.assertFalse(self.client.is_closed)
         await self.declare()
 
@@ -238,11 +280,16 @@ class InterleavedFrameTestCase(LifecycleTestCase):
 
     """
     @testing.async_test
-    async def test_publish_while_request_is_waiting(self):
+    async def test_publish_waits_for_pending_request(self):
         await self.connect()
-        await asyncio.wait_for(asyncio.gather(
-            self.declare(),
-            self.client.publish('', self.uuid4(), b'test')), 2)
+        declare = asyncio.ensure_future(self.declare())
+        await asyncio.sleep(0)  # The request is sent and waits for a reply
+        publish = asyncio.ensure_future(
+            self.client.publish('', self.uuid4(), b'test'))
+        await asyncio.sleep(0)
+        self.assert_state(client.STATE_QUEUE_DECLARE_SENT)
+        self.assertFalse(publish.done())
+        await asyncio.wait_for(asyncio.gather(declare, publish), 2)
         self.assertFalse(self.client.is_closed)
 
     @testing.async_test
