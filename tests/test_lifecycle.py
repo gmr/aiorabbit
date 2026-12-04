@@ -170,6 +170,26 @@ class ConsumerLifecycleTestCase(LifecycleTestCase):
         self.assertFalse(self.client.is_closed)
         await self.declare()
 
+    @testing.async_test
+    async def test_callback_error_does_not_close_client(self):
+        await self.connect()
+        await self.declare(self.queue)
+        received = []
+
+        def on_message(msg):
+            received.append(msg)
+            if len(received) == 1:
+                raise RuntimeError('Callback failure')
+
+        await self.client.basic_consume(
+            self.queue, no_ack=True, callback=on_message)
+        await self.client.publish('', self.queue, b'first')
+        await self.client.publish('', self.queue, b'second')
+        while len(received) < 2:
+            await asyncio.sleep(0.01)
+        self.assertFalse(self.client.is_closed)
+        self.assertEqual(received[1].body, b'second')
+
 
 class ConcurrentBasicGetTestCase(LifecycleTestCase):
     """D9: each basic_get must receive its own reply"""

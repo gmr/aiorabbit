@@ -1459,9 +1459,15 @@ class Client(state.StateManager):
     def _execute_callback(self, callback: typing.Callable, *args) -> None:
         """Sync wrapper for invoking a sync/async callback and invoking
         the callback on the IOLoop if it returned a coroutine (async def).
+        An error in the application callback does not change the client
+        state, so log it and continue.
 
         """
-        result = callback(*args)
+        try:
+            result = callback(*args)
+        except Exception:
+            self._logger.exception('Error in callback %r', callback)
+            return
         if asyncio.iscoroutine(result):
             self._loop.call_soon(asyncio.ensure_future, result)
 
