@@ -1,7 +1,7 @@
 name: Testing
 on:
   push:
-    branches: ["*"]
+    branches: ["**"]
     paths-ignore:
       - 'docs/**'
       - 'setup.*'
@@ -14,7 +14,7 @@ jobs:
     timeout-minutes: 3
     services:
       rabbitmq:
-        image: rabbitmq:3.13
+        image: rabbitmq:4.4.1
         options: >-
           --health-cmd "rabbitmq-diagnostics check_port_connectivity"
           --health-interval 10s

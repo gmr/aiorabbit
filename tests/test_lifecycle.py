@@ -11,41 +11,15 @@ from . import testing
 
 
 class LifecycleTestCase(testing.ClientTestCase):
-    """Declare durable queues and delete them after each test, also when
-    the test fails or the test client is closed
+    """Declare durable queues. ClientTestCase.tearDown deletes them after
+    each test, also when the test fails or the test client is closed
 
     """
-    def setUp(self) -> None:
-        super().setUp()
-        self.queues = []
-
-    def tearDown(self) -> None:
-        try:
-            if self.queues:
-                self.loop.run_until_complete(self.delete_queues())
-        finally:
-            super().tearDown()
-
     async def declare(self, name: str = None) -> str:
         name = name or self.uuid4()
-        self.queues.append(name)
+        self.cleanup_queues.append(name)
         await self.client.queue_declare(name, durable=True)
         return name
-
-    async def delete_queues(self) -> None:
-        cleanup = client.Client(self.rabbitmq_url, loop=self.loop)
-        await cleanup.connect()
-        errors = []
-        try:
-            for name in self.queues:  # Try to delete all, then raise
-                try:
-                    await cleanup.queue_delete(name)
-                except Exception as exc:
-                    errors.append(exc)
-        finally:
-            await cleanup.close()
-        if errors:
-            raise errors[0]
 
 
 class ClosedClientRequestTestCase(LifecycleTestCase):
