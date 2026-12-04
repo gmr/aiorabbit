@@ -139,6 +139,7 @@ class ConsumeTestCase(testing.ClientTestCase):
     def setUp(self) -> None:
         super().setUp()
         self.queue = self.uuid4()
+        self.cleanup_queues.append(self.queue)
         self.exchange = 'amq.topic'
 
     async def rmq_setup(self):

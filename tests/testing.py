@@ -6,6 +6,7 @@ import pathlib
 import unittest
 import uuid
 
+import aiorabbit
 from aiorabbit import client
 
 LOGGER = logging.getLogger(__name__)
@@ -70,13 +71,27 @@ class ClientTestCase(AsyncTestCase):
         self.rabbitmq_url = os.environ['RABBITMQ_URI']
         self.client = client.Client(self.rabbitmq_url, loop=self.loop)
         self.test_finished = asyncio.Event()
+        self.cleanup_queues = []
 
     def tearDown(self) -> None:
         LOGGER.debug('In ClientTestCase.tearDown')
         if not self.client.is_closed:
             LOGGER.debug('Closing on tearDown')
             self.loop.run_until_complete(self.client.close())
+        if self.cleanup_queues:
+            self.loop.run_until_complete(
+                asyncio.wait_for(self.delete_queues(), self.timeout))
         super().tearDown()
+
+    async def delete_queues(self):
+        """Delete the test queues with a new connection, because the test
+        can leave self.client in a closed or failed state.
+
+        """
+        async with aiorabbit.connect(
+                self.rabbitmq_url, loop=self.loop) as rabbitmq:
+            for queue in self.cleanup_queues:
+                await rabbitmq.queue_delete(queue)
 
     def assert_state(self, *state):
         self.assertIn(

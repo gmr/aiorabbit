@@ -60,7 +60,7 @@ class QueueTestCase(testing.ClientTestCase):
                 queue, exclusive=True, auto_delete=True)
         with self.assertRaises(exceptions.PreconditionFailed):
             await self.client.queue_declare(
-                queue, auto_delete=True)
+                queue, durable=True, auto_delete=True)
         await self.client.queue_delete(queue)
 
     @testing.async_test

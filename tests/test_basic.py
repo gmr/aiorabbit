@@ -31,6 +31,7 @@ class BasicConsumeTestCase(testing.ClientTestCase):
     def setUp(self) -> None:
         super().setUp()
         self.queue = self.uuid4()
+        self.cleanup_queues.append(self.queue)
         self.exchange = 'amq.topic'
         self.routing_key = self.uuid4()
         self.body = uuid.uuid4().bytes
