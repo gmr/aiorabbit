@@ -3,6 +3,7 @@ import asyncio
 import collections
 import dataclasses
 import datetime
+import enum
 import math
 import re
 import ssl
@@ -286,6 +287,20 @@ class _Defaults:
     product: str
 
 
+class _ConnectionStatus(enum.Enum):
+    """The status of the connection, apart from the AMQP frame state.
+    Only the methods that connect, close, or record a failure change it
+    (#31).
+
+    """
+    DISCONNECTED = 'Disconnected'  # Never connected
+    CONNECTING = 'Connecting'
+    OPEN = 'Open'
+    CLOSING = 'Closing'
+    CLOSED = 'Closed'
+    FAILED = 'Failed'  # Lost, or closed by the server with an error
+
+
 class Client(state.StateManager):
     """AsyncIO RabbitMQ Client
 
@@ -343,7 +358,6 @@ class Client(state.StateManager):
         self._channel: int = 0
         self._channel0: typing.Optional[channel0.Channel0] = None
         self._channel_open = asyncio.Event()
-        self._connected = asyncio.Event()
         self._consumers: typing.Dict[str, typing.Callable] = {}
         self._delivery_tag = 0
         self._delivery_tags: typing.Dict[int, asyncio.Future] = {}
@@ -366,6 +380,7 @@ class Client(state.StateManager):
         self._transactional = False
         self._transport: typing.Optional[asyncio.Transport] = None
         self._url = yarl.URL(url)
+        self._status = _ConnectionStatus.DISCONNECTED
         self._set_state(STATE_DISCONNECTED)
 
     async def connect(self) -> None:
@@ -391,10 +406,9 @@ class Client(state.StateManager):
             when the client fails to negotiate with the server
 
         """
-        if self.is_closed and self._state not in [STATE_DISCONNECTED,
-                                                  STATE_CLOSED]:
-            # The connection dropped without the state being updated, which
-            # leaves no legal transition to STATE_CONNECTING (#24)
+        if self.is_closed:
+            # Clean up a connection that failed. Its frame state has no
+            # legal transition to STATE_CONNECTING (#24)
             self._reset()
         try:
             await self._connect()
@@ -411,7 +425,7 @@ class Client(state.StateManager):
     async def close(self) -> None:
         """Close the client connection to the server"""
         async with self._close_lock:
-            if self.is_closed or not self._channel0 or not self._transport:
+            if self.is_closed:
                 self._logger.warning(
                     'Close called when connection is not open')
                 self._publisher_confirms = False
@@ -435,14 +449,7 @@ class Client(state.StateManager):
     @property
     def is_closed(self) -> bool:
         """Indicates if the connection is closed or closing"""
-        return (not self._channel0
-                or (self._channel0 and self._channel0.is_closed)
-                or self._state in [STATE_CLOSING,
-                                   STATE_CLOSED,
-                                   STATE_DISCONNECTED,
-                                   state.STATE_EXCEPTION,
-                                   state.STATE_UNINITIALIZED]
-                or not self._transport)
+        return self._status != _ConnectionStatus.OPEN
 
     @property
     def server_capabilities(self) -> typing.List[str]:
@@ -1426,6 +1433,7 @@ class Client(state.StateManager):
             STATE_TX_ROLLBACKOK_RECEIVED)
 
     async def _close(self) -> None:
+        self._status = _ConnectionStatus.CLOSING
         self._set_state(STATE_CLOSING)
         await self._channel0.close()
         self._transport.close()
@@ -1433,6 +1441,7 @@ class Client(state.StateManager):
         self._reset()
 
     async def _connect(self, lock_held: bool = False) -> None:
+        self._status = _ConnectionStatus.CONNECTING
         self._set_state(STATE_CONNECTING)
         port = self._url.port
         if port is None:
@@ -1468,6 +1477,7 @@ class Client(state.StateManager):
             future, timeout=self._connect_timeout)
         self._max_frame_size = float(self._channel0.max_frame_size)
         if await self._channel0.open(self._transport):
+            self._status = _ConnectionStatus.OPEN
             return self._set_state(STATE_OPENED)
         # To catch connection errors
         await self._wait_on_state(STATE_OPENED, lock_held=lock_held)
@@ -1507,16 +1517,12 @@ class Client(state.StateManager):
             # A socket from a previous connection, closed after this
             # client already started reconnecting
             return self._logger.debug('Ignoring stale disconnect')
-        # Not guarded on is_closed, which is True whenever channel0 has
-        # closed or the transport was cleared, neither of which updates
-        # the state (#26). Skipping STATE_EXCEPTION preserves the more
-        # specific reason the broker gave in _on_remote_close
-        if self._state not in [STATE_CLOSING, STATE_CLOSED,
-                               state.STATE_EXCEPTION]:
-            self._set_state(
-                state.STATE_EXCEPTION,
-                exceptions.ConnectionClosedException(
-                    'Socket closed' if not exc else str(exc)))
+        # Keep the more specific reason that _on_remote_close recorded
+        if self._status not in (_ConnectionStatus.CLOSING,
+                                _ConnectionStatus.CLOSED,
+                                _ConnectionStatus.FAILED):
+            self._fail(exceptions.ConnectionClosedException(
+                'Socket closed' if not exc else str(exc)))
 
     def _on_frame(self, channel: int, value: frame.FrameTypes) -> None:
         if channel == 0:
@@ -1636,8 +1642,7 @@ class Client(state.StateManager):
         elif isinstance(value, commands.Tx.RollbackOk):
             self._set_state(STATE_TX_ROLLBACKOK_RECEIVED)
         else:
-            self._set_state(state.STATE_EXCEPTION,
-                            RuntimeError('Unsupported AMQ method'))
+            self._fail(RuntimeError('Unsupported AMQ method'))
 
     def _on_remote_close(self,
                          reply_code: int = 0,
@@ -1646,14 +1651,16 @@ class Client(state.StateManager):
                           reply_code, reply_text)
         self._last_error = (reply_code, reply_text)
         if reply_code < 300:
+            self._status = _ConnectionStatus.CLOSED
             return self._set_state(STATE_CLOSED)
         elif reply_code == 599:
+            self._status = _ConnectionStatus.CLOSED
             self._set_state(
                 STATE_CLOSED, exceptions.ConnectionClosedException(reply_text))
         else:
             exc_class = exceptions.CLASS_MAPPING.get(
                 reply_code, exceptions.UnknownError)
-            self._set_state(state.STATE_EXCEPTION, exc_class(reply_text))
+            self._fail(exc_class(reply_text))
 
     async def _open_channel(self) -> None:
         self._reset_channel_state()
@@ -1679,7 +1686,15 @@ class Client(state.StateManager):
             self._on_frame(channel, value)
         except Exception as exc:
             self._logger.exception('Error processing %r', value)
-            self._set_state(state.STATE_EXCEPTION, exc)
+            self._fail(exc)
+
+    def _fail(self, exc: Exception) -> None:
+        """Mark the connection as failed, then wake the waiters with the
+        exception through the frame state
+
+        """
+        self._status = _ConnectionStatus.FAILED
+        self._set_state(state.STATE_EXCEPTION, exc)
 
     def _pop_message(self) -> message.Message:
         if not self._message:
@@ -1744,7 +1759,6 @@ class Client(state.StateManager):
         if self._channel0:  # Stop its heartbeat timer
             self._channel0.reset()
         self._channel0 = None
-        self._connected.clear()
         self._exception = None
         self._protocol = None
         # Fail the publishes that wait on a confirmation, then wake them,
@@ -1761,6 +1775,7 @@ class Client(state.StateManager):
         if self._transport:
             self._transport.close()
         self._transport = None
+        self._status = _ConnectionStatus.CLOSED
         self._state = STATE_CLOSED
         self._state_start = self._loop.time()
 

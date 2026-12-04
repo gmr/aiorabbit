@@ -29,7 +29,7 @@ class ClosedClientRequestTestCase(LifecycleTestCase):
     @testing.async_test
     async def test_queue_declare_raises_when_closed(self):
         await self.connect()
-        self.client._channel0._state = channel0.STATE_CLOSEOK_SENT
+        self.client._on_disconnected(self.client._protocol, None)
         self.assertTrue(self.client.is_closed)
         with self.assertRaises(exceptions.ConnectionClosedException):
             await self.declare()
@@ -71,7 +71,7 @@ class TransportCleanupTestCase(LifecycleTestCase):
     async def test_close_when_closed_closes_transport(self):
         await self.connect()
         transport = self.client._transport
-        self.client._channel0._state = channel0.STATE_CLOSEOK_SENT
+        self.client._on_disconnected(self.client._protocol, None)
         await self.client.close()
         self.assertTrue(transport.is_closing())
 

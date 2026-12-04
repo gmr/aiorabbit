@@ -4,7 +4,7 @@ from unittest import mock
 
 from pamqp import base, body, commands, header
 
-from aiorabbit import channel0, client, exceptions, state
+from aiorabbit import client, exceptions, state
 from . import testing
 
 
@@ -17,16 +17,9 @@ class ClientCloseTestCase(testing.ClientTestCase):
         self.assertTrue(self.client.is_closed)
 
     @testing.async_test
-    async def test_close_without_channel0(self):
-        await self.connect()
-        self.client._channel0 = None
-        await self.client.close()
-        self.assertTrue(self.client.is_closed)
-
-    @testing.async_test
     async def test_close_when_in_exception(self):
         await self.connect()
-        self.client._set_state(state.STATE_EXCEPTION)
+        self.client._fail(exceptions.ConnectionClosedException('Lost'))
         await self.client.close()
         self.assertTrue(self.client.is_closed)
 
@@ -225,31 +218,26 @@ class ReconnectAfterWedgedStateTestCase(testing.ClientTestCase):
 
     """
     @testing.async_test
-    async def test_reconnect_after_disconnect_while_published(self):
-        """A drop recorded while ``is_closed`` is already ``True`` leaves
-        ``STATE_EXCEPTION``, which has no transition to
-        ``STATE_CONNECTING``.
+    async def test_reconnect_after_disconnect_during_rpc(self):
+        """A drop during a request leaves ``STATE_EXCEPTION``, which has
+        no transition to ``STATE_CONNECTING``.
 
         """
         await self.connect()
         self.client._set_state(client.STATE_QUEUE_DECLARE_SENT)
-        self.client._channel0._state = channel0.STATE_CLOSEOK_SENT
-        self.assertTrue(self.client.is_closed)
         self.client._on_disconnected(self.client._protocol, None)
+        self.assertTrue(self.client.is_closed)
         self.assert_state(state.STATE_EXCEPTION)
         await self.client.connect()
         self.assert_state(client.STATE_CHANNEL_OPENOK_RECEIVED)
 
     @testing.async_test
-    async def test_reconnect_when_state_was_never_updated(self):
-        """A stale disconnect is ignored, so nothing moves ``_state``"""
+    async def test_stale_disconnect_is_ignored(self):
+        """A disconnect from an earlier socket changes nothing"""
         await self.connect()
-        self.client._set_state(client.STATE_QUEUE_DECLARE_SENT)
-        self.client._channel0._state = channel0.STATE_CLOSEOK_SENT
         self.client._on_disconnected(object(), None)
-        self.assert_state(client.STATE_QUEUE_DECLARE_SENT)
-        await self.client.connect()
         self.assert_state(client.STATE_CHANNEL_OPENOK_RECEIVED)
+        self.assertFalse(self.client.is_closed)
 
     @testing.async_test
     async def test_reconnect_after_remote_close_exception(self):
@@ -270,7 +258,7 @@ class ReconnectAfterWedgedStateTestCase(testing.ClientTestCase):
         await self.connect()
         await self.client.confirm_select()
         self.client._set_state(client.STATE_QUEUE_DECLARE_SENT)
-        self.client._channel0._state = channel0.STATE_CLOSEOK_SENT
+        self.client._on_disconnected(self.client._protocol, None)
         self.assertTrue(self.client.is_closed)
         await self.client.connect()
         self.assertTrue(self.client._publisher_confirms)
@@ -279,28 +267,23 @@ class ReconnectAfterWedgedStateTestCase(testing.ClientTestCase):
 
 
 class OnDisconnectedStateTestCase(testing.ClientTestCase):
-    """A socket that drops must be recorded in the state, even when
-    ``is_closed`` is already ``True``. See
+    """A socket that drops must be recorded in the state. See
     https://github.com/gmr/aiorabbit/issues/26
 
     """
     @testing.async_test
-    async def test_exception_recorded_when_channel0_is_closed(self):
+    async def test_exception_recorded(self):
         await self.connect()
         self.client._set_state(client.STATE_QUEUE_DECLARE_SENT)
-        self.client._channel0._state = channel0.STATE_CLOSEOK_SENT
-        self.assertTrue(self.client.is_closed)
         self.client._on_disconnected(self.client._protocol, None)
         self.assert_state(state.STATE_EXCEPTION)
         self.assertIsInstance(
             self.client.exception, exceptions.ConnectionClosedException)
 
     @testing.async_test
-    async def test_exception_recorded_when_transport_is_cleared(self):
+    async def test_exception_recorded_with_socket_error(self):
         await self.connect()
         self.client._set_state(client.STATE_QUEUE_DECLARE_SENT)
-        self.client._transport = None
-        self.assertTrue(self.client.is_closed)
         self.client._on_disconnected(
             self.client._protocol,
             OSError('Connection reset by peer'))
