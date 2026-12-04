@@ -74,11 +74,10 @@ class BasicNackReceivedTestCase(testing.ClientTestCase):
     async def test_basic_nack_received(self):
         await self.connect()
         delivery_tag = 10
-        self.client._delivery_tags[delivery_tag] = asyncio.Event()
-        self.client._set_state(client.STATE_MESSAGE_PUBLISHED)
+        self.client._delivery_tags[delivery_tag] = \
+            self.loop.create_future()
         self.client._on_frame(1, commands.Basic.Nack(delivery_tag))
-        await self.client._delivery_tags[delivery_tag].wait()
-        self.assertFalse(self.client._confirmation_result[delivery_tag])
+        self.assertFalse(await self.client._delivery_tags[delivery_tag])
 
 
 class BasicRejectReceivedTestCase(testing.ClientTestCase):
@@ -87,11 +86,10 @@ class BasicRejectReceivedTestCase(testing.ClientTestCase):
     async def test_basic_nack_received(self):
         await self.connect()
         delivery_tag = 10
-        self.client._delivery_tags[delivery_tag] = asyncio.Event()
-        self.client._set_state(client.STATE_MESSAGE_PUBLISHED)
+        self.client._delivery_tags[delivery_tag] = \
+            self.loop.create_future()
         self.client._on_frame(1, commands.Basic.Reject(delivery_tag))
-        await self.client._delivery_tags[delivery_tag].wait()
-        self.assertFalse(self.client._confirmation_result[delivery_tag])
+        self.assertFalse(await self.client._delivery_tags[delivery_tag])
 
 
 class UnsupportedFrameOnFrameTestCase(testing.ClientTestCase):
@@ -182,14 +180,14 @@ class ReconnectAfterWedgedStateTestCase(testing.ClientTestCase):
 
     """
     @testing.async_test
-    async def test_reconnect_after_disconnect_while_published(self):
+    async def test_reconnect_after_disconnect_during_rpc(self):
         """A drop recorded while ``is_closed`` is already ``True`` leaves
         ``STATE_EXCEPTION``, which has no transition to
         ``STATE_CONNECTING``.
 
         """
         await self.connect()
-        self.client._set_state(client.STATE_MESSAGE_PUBLISHED)
+        self.client._set_state(client.STATE_QUEUE_DECLARE_SENT)
         self.client._channel0._state = channel0.STATE_CLOSEOK_SENT
         self.assertTrue(self.client.is_closed)
         self.client._on_disconnected(self.client._protocol, None)
@@ -201,10 +199,10 @@ class ReconnectAfterWedgedStateTestCase(testing.ClientTestCase):
     async def test_reconnect_when_state_was_never_updated(self):
         """A stale disconnect is ignored, so nothing moves ``_state``"""
         await self.connect()
-        self.client._set_state(client.STATE_MESSAGE_PUBLISHED)
+        self.client._set_state(client.STATE_QUEUE_DECLARE_SENT)
         self.client._channel0._state = channel0.STATE_CLOSEOK_SENT
         self.client._on_disconnected(object(), None)
-        self.assert_state(client.STATE_MESSAGE_PUBLISHED)
+        self.assert_state(client.STATE_QUEUE_DECLARE_SENT)
         await self.client.connect()
         self.assert_state(client.STATE_CHANNEL_OPENOK_RECEIVED)
 
@@ -220,13 +218,12 @@ class ReconnectAfterWedgedStateTestCase(testing.ClientTestCase):
 
     @testing.async_test
     async def test_reconnect_from_state_without_path_to_closed(self):
-        """``STATE_CONTENT_HEADER_RECEIVED`` can only transition to
-        ``STATE_CONTENT_BODY_RECEIVED``, so ``close()`` can not repair it.
+        """``STATE_QUEUE_DECLARE_SENT`` has no transition to
+        ``STATE_CLOSING``, so ``close()`` can not repair it.
 
         """
         await self.connect()
-        self.client._set_state(client.STATE_BASIC_DELIVER_RECEIVED)
-        self.client._set_state(client.STATE_CONTENT_HEADER_RECEIVED)
+        self.client._set_state(client.STATE_QUEUE_DECLARE_SENT)
         self.client._channel0._state = channel0.STATE_CLOSEOK_SENT
         self.assertTrue(self.client.is_closed)
         await self.client.connect()
@@ -240,7 +237,7 @@ class ReconnectAfterWedgedStateTestCase(testing.ClientTestCase):
         """
         await self.connect()
         await self.client.confirm_select()
-        self.client._set_state(client.STATE_MESSAGE_PUBLISHED)
+        self.client._set_state(client.STATE_QUEUE_DECLARE_SENT)
         self.client._channel0._state = channel0.STATE_CLOSEOK_SENT
         self.assertTrue(self.client.is_closed)
         await self.client.connect()
@@ -258,7 +255,7 @@ class OnDisconnectedStateTestCase(testing.ClientTestCase):
     @testing.async_test
     async def test_exception_recorded_when_channel0_is_closed(self):
         await self.connect()
-        self.client._set_state(client.STATE_MESSAGE_PUBLISHED)
+        self.client._set_state(client.STATE_QUEUE_DECLARE_SENT)
         self.client._channel0._state = channel0.STATE_CLOSEOK_SENT
         self.assertTrue(self.client.is_closed)
         self.client._on_disconnected(self.client._protocol, None)
@@ -269,7 +266,7 @@ class OnDisconnectedStateTestCase(testing.ClientTestCase):
     @testing.async_test
     async def test_exception_recorded_when_transport_is_cleared(self):
         await self.connect()
-        self.client._set_state(client.STATE_MESSAGE_PUBLISHED)
+        self.client._set_state(client.STATE_QUEUE_DECLARE_SENT)
         self.client._transport = None
         self.assertTrue(self.client.is_closed)
         self.client._on_disconnected(

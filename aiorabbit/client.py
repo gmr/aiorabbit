@@ -58,31 +58,19 @@ STATE_TX_COMMIT_SENT = 0x62
 STATE_TX_COMMITOK_RECEIVED = 0x63
 STATE_TX_ROLLBACK_SENT = 0x64
 STATE_TX_ROLLBACKOK_RECEIVED = 0x65
-STATE_BASIC_ACK_RECEIVED = 0x70
-STATE_BASIC_ACK_SENT = 0x71
 STATE_BASIC_CANCEL_RECEIVED = 0x72
 STATE_BASIC_CANCEL_SENT = 0x73
 STATE_BASIC_CANCELOK_RECEIVED = 0x74
 STATE_BASIC_CANCELOK_SENT = 0x75
 STATE_BASIC_CONSUME_SENT = 0x76
 STATE_BASIC_CONSUMEOK_RECEIVED = 0x77
-STATE_BASIC_DELIVER_RECEIVED = 0x78
-STATE_CONTENT_HEADER_RECEIVED = 0x79
-STATE_CONTENT_BODY_RECEIVED = 0x80
 STATE_BASIC_GET_SENT = 0x81
 STATE_BASIC_GETEMPTY_RECEIVED = 0x82
 STATE_BASIC_GETOK_RECEIVED = 0x83
-STATE_BASIC_NACK_RECEIVED = 0x84
-STATE_BASIC_NACK_SENT = 0x85
 STATE_BASIC_QOS_SENT = 0x89
 STATE_BASIC_QOSOK_RECEIVED = 0x90
 STATE_BASIC_RECOVER_SENT = 0x91
 STATE_BASIC_RECOVEROK_RECEIVED = 0x92
-STATE_BASIC_REJECT_RECEIVED = 0x93
-STATE_BASIC_REJECT_SENT = 0x94
-STATE_BASIC_RETURN_RECEIVED = 0x95
-STATE_MESSAGE_ASSEMBLED = 0x100
-STATE_MESSAGE_PUBLISHED = 0x101
 STATE_CLOSING = 0x102
 STATE_CLOSED = 0x103
 
@@ -130,31 +118,19 @@ _STATE_MAP = {
     STATE_TX_COMMITOK_RECEIVED: 'Transaction committed',
     STATE_TX_ROLLBACK_SENT: 'Aborting Transaction',
     STATE_TX_ROLLBACKOK_RECEIVED: 'Transaction aborted',
-    STATE_BASIC_ACK_RECEIVED: 'Received message acknowledgement',
-    STATE_BASIC_ACK_SENT: 'Sent message acknowledgement',
     STATE_BASIC_CANCEL_RECEIVED: 'Server canceled consumer',
     STATE_BASIC_CANCEL_SENT: 'Cancelling Consumer',
     STATE_BASIC_CANCELOK_RECEIVED: 'Consumer cancelled',
     STATE_BASIC_CANCELOK_SENT: 'Acknowledging cancelled consumer',
     STATE_BASIC_CONSUME_SENT: 'Initiating consuming of messages',
     STATE_BASIC_CONSUMEOK_RECEIVED: 'Consuming of messages initiated',
-    STATE_BASIC_DELIVER_RECEIVED: 'Server delivered message',
-    STATE_CONTENT_HEADER_RECEIVED: 'Received content header',
-    STATE_CONTENT_BODY_RECEIVED: 'Received content body',
     STATE_BASIC_GET_SENT: 'Requesting individual message',
     STATE_BASIC_GETEMPTY_RECEIVED: 'Message not available',
     STATE_BASIC_GETOK_RECEIVED: 'Individual message to be delivered',
-    STATE_BASIC_NACK_RECEIVED: 'Server sent negative acknowledgement',
-    STATE_BASIC_NACK_SENT: 'Sending negative acknowledgement',
-    STATE_MESSAGE_PUBLISHED: 'Message Published',
     STATE_BASIC_QOS_SENT: 'Setting QoS',
     STATE_BASIC_QOSOK_RECEIVED: 'QoS set',
     STATE_BASIC_RECOVER_SENT: 'Sending recover request',
     STATE_BASIC_RECOVEROK_RECEIVED: 'Recover request received',
-    STATE_BASIC_REJECT_RECEIVED: 'Server rejected Message',
-    STATE_BASIC_REJECT_SENT: 'Sending Message rejection',
-    STATE_BASIC_RETURN_RECEIVED: 'Server returned message',
-    STATE_MESSAGE_ASSEMBLED: 'Message assembled',
     STATE_CLOSING: 'Closing',
     STATE_CLOSED: 'Closed',
 }
@@ -179,11 +155,9 @@ _IDLE_STATE = [
     STATE_TX_COMMIT_SENT,
     STATE_TX_ROLLBACK_SENT,
     STATE_BASIC_CONSUME_SENT,
-    STATE_BASIC_DELIVER_RECEIVED,
     STATE_BASIC_GET_SENT,
     STATE_BASIC_QOS_SENT,
     STATE_BASIC_RECOVER_SENT,
-    STATE_MESSAGE_PUBLISHED,
     STATE_CLOSING,
     STATE_CLOSED
 ]
@@ -253,8 +227,6 @@ _STATE_TRANSITIONS = {
     STATE_TX_COMMITOK_RECEIVED: _IDLE_STATE,
     STATE_TX_ROLLBACK_SENT: [STATE_TX_ROLLBACKOK_RECEIVED],
     STATE_TX_ROLLBACKOK_RECEIVED: _IDLE_STATE,
-    STATE_BASIC_ACK_RECEIVED: _IDLE_STATE,
-    STATE_BASIC_ACK_SENT: _IDLE_STATE,
     STATE_BASIC_CANCEL_RECEIVED: _IDLE_STATE,
     STATE_BASIC_CANCEL_SENT: [STATE_BASIC_CANCELOK_RECEIVED],
     STATE_BASIC_CANCELOK_RECEIVED: _IDLE_STATE,
@@ -263,38 +235,17 @@ _STATE_TRANSITIONS = {
         STATE_CHANNEL_CLOSE_RECEIVED,
         STATE_BASIC_CONSUMEOK_RECEIVED],
     STATE_BASIC_CONSUMEOK_RECEIVED: _IDLE_STATE,
-    STATE_BASIC_DELIVER_RECEIVED: [STATE_CONTENT_HEADER_RECEIVED],
-    STATE_CONTENT_HEADER_RECEIVED: [STATE_CONTENT_BODY_RECEIVED],
-    STATE_CONTENT_BODY_RECEIVED: [STATE_MESSAGE_ASSEMBLED],
     STATE_BASIC_GET_SENT: [
         STATE_CHANNEL_CLOSE_RECEIVED,
         STATE_BASIC_GETEMPTY_RECEIVED,
         STATE_BASIC_GETOK_RECEIVED],
     STATE_BASIC_GETEMPTY_RECEIVED: _IDLE_STATE,
-    STATE_BASIC_GETOK_RECEIVED: [STATE_CONTENT_HEADER_RECEIVED],
-    STATE_BASIC_NACK_RECEIVED: _IDLE_STATE,
-    STATE_BASIC_NACK_SENT: _IDLE_STATE,
-    STATE_MESSAGE_PUBLISHED: _IDLE_STATE + [
-        STATE_BASIC_ACK_RECEIVED,
-        STATE_BASIC_NACK_RECEIVED,
-        STATE_BASIC_REJECT_RECEIVED,
-        STATE_BASIC_RETURN_RECEIVED],
+    STATE_BASIC_GETOK_RECEIVED: _IDLE_STATE,
     STATE_BASIC_QOS_SENT: [
         STATE_CHANNEL_CLOSE_RECEIVED, STATE_BASIC_QOSOK_RECEIVED],
     STATE_BASIC_QOSOK_RECEIVED: _IDLE_STATE,
     STATE_BASIC_RECOVER_SENT: [STATE_BASIC_RECOVEROK_RECEIVED],
     STATE_BASIC_RECOVEROK_RECEIVED: _IDLE_STATE,
-    STATE_BASIC_REJECT_RECEIVED: _IDLE_STATE,
-    STATE_BASIC_REJECT_SENT: _IDLE_STATE,
-    STATE_BASIC_RETURN_RECEIVED: [STATE_CONTENT_HEADER_RECEIVED],
-    STATE_MESSAGE_ASSEMBLED: _IDLE_STATE + [
-        STATE_BASIC_ACK_RECEIVED,
-        STATE_BASIC_ACK_SENT,
-        STATE_BASIC_NACK_SENT,
-        STATE_BASIC_NACK_RECEIVED,
-        STATE_BASIC_REJECT_SENT,
-        STATE_BASIC_REJECT_RECEIVED
-    ],
     STATE_CLOSING: [STATE_CLOSED],
     STATE_CLOSED: [STATE_CONNECTING]
 }
@@ -363,11 +314,10 @@ class Client(state.StateManager):
         self._channel: int = 0
         self._channel0: typing.Optional[channel0.Channel0] = None
         self._channel_open = asyncio.Event()
-        self._confirmation_result: typing.Dict[int, bool] = {}
         self._connected = asyncio.Event()
         self._consumers: typing.Dict[str, typing.Callable] = {}
         self._delivery_tag = 0
-        self._delivery_tags: typing.Dict[int, asyncio.Event] = {}
+        self._delivery_tags: typing.Dict[int, asyncio.Future] = {}
         self._defaults = _Defaults(locale, product)
         self._get_future: typing.Optional[asyncio.Future] = None
         self._last_error: typing.Tuple[int, typing.Optional[str]] = (0, None)
@@ -684,7 +634,8 @@ class Client(state.StateManager):
             message_body = message_body.encode('utf-8')
         self._delivery_tag += 1
         if self._publisher_confirms:
-            self._delivery_tags[self._delivery_tag] = asyncio.Event()
+            self._delivery_tags[self._delivery_tag] = \
+                self._loop.create_future()
         delivery_tag = self._delivery_tag
         body_size = len(message_body)
 
@@ -719,25 +670,27 @@ class Client(state.StateManager):
                 end = int(body_size)
             frames.append(body.ContentBody(message_body[start:end]))
         self._write_frames(*frames)
-        self._set_state(STATE_MESSAGE_PUBLISHED)
 
         if self._publisher_confirms:
-            result = await self._wait_on_state(
-                STATE_BASIC_ACK_RECEIVED,
-                STATE_BASIC_NACK_RECEIVED,
-                STATE_BASIC_REJECT_RECEIVED)
-            if result == STATE_CHANNEL_CLOSE_RECEIVED:
+            # Publishing does not change the state: deliveries, confirms,
+            # and RPCs from other tasks can interleave with it (#2)
+            confirmed = self._delivery_tags[delivery_tag]
+            closed = asyncio.ensure_future(
+                self._wait_on_state(STATE_CHANNEL_CLOSE_RECEIVED))
+            try:
+                await asyncio.wait(
+                    [confirmed, closed],
+                    return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                closed.cancel()
                 del self._delivery_tags[delivery_tag]
+            if not confirmed.done():
+                closed.result()  # Raises on connection errors
                 err = self._get_last_error()
                 exc_class = exceptions.CLASS_MAPPING.get(
                     err[0], exceptions.UnknownError)
                 raise exc_class(err[1])
-            else:
-                await self._delivery_tags[delivery_tag].wait()
-                result = self._confirmation_result[delivery_tag]
-                del self._delivery_tags[delivery_tag]
-                del self._confirmation_result[delivery_tag]
-                return result
+            return confirmed.result()
 
     async def qos_prefetch(self, count=0, per_consumer=True) -> None:
         """Specify the number of messages to pre-allocate for a consumer.
@@ -949,7 +902,6 @@ class Client(state.StateManager):
         elif not isinstance(multiple, bool):
             raise TypeError('multiple must be of type bool')
         self._write_frames(commands.Basic.Ack(delivery_tag, multiple))
-        self._set_state(STATE_BASIC_ACK_SENT)
 
     async def basic_nack(self,
                          delivery_tag: int,
@@ -974,7 +926,6 @@ class Client(state.StateManager):
             raise TypeError('requeue must be of type bool')
         self._write_frames(
             commands.Basic.Nack(delivery_tag, multiple, requeue))
-        self._set_state(STATE_BASIC_NACK_SENT)
 
     async def basic_reject(self,
                            delivery_tag: int,
@@ -994,7 +945,6 @@ class Client(state.StateManager):
         elif not isinstance(requeue, bool):
             raise TypeError('requeue must be of type bool')
         self._write_frames(commands.Basic.Reject(delivery_tag, requeue))
-        self._set_state(STATE_BASIC_REJECT_SENT)
 
     async def basic_publish(self) -> None:
         """This method is not implemented and the more opinionated
@@ -1497,7 +1447,6 @@ class Client(state.StateManager):
 
         if isinstance(value, commands.Basic.Ack):
             self._set_delivery_tag_result(value.delivery_tag, True)
-            self._set_state(STATE_BASIC_ACK_RECEIVED)
         elif isinstance(value, commands.Basic.CancelOk):
             del self._consumers[value.consumer_tag]
             self._set_state(STATE_BASIC_CANCELOK_RECEIVED)
@@ -1507,7 +1456,6 @@ class Client(state.StateManager):
             self._consumers[value.consumer_tag] = callback
             self._set_state(STATE_BASIC_CONSUMEOK_RECEIVED)
         elif isinstance(value, commands.Basic.Deliver):
-            self._set_state(STATE_BASIC_DELIVER_RECEIVED)
             self._message = message.Message(value)
         elif isinstance(value, commands.Basic.GetEmpty):
             self._set_state(STATE_BASIC_GETEMPTY_RECEIVED)
@@ -1517,16 +1465,13 @@ class Client(state.StateManager):
             self._message = message.Message(value)
         elif isinstance(value, commands.Basic.Nack):
             self._set_delivery_tag_result(value.delivery_tag, False)
-            self._set_state(STATE_BASIC_NACK_RECEIVED)
         elif isinstance(value, commands.Basic.QosOk):
             self._set_state(STATE_BASIC_QOSOK_RECEIVED)
         elif isinstance(value, commands.Basic.RecoverOk):
             self._set_state(STATE_BASIC_RECOVEROK_RECEIVED)
         elif isinstance(value, commands.Basic.Reject):
             self._set_delivery_tag_result(value.delivery_tag, False)
-            self._set_state(STATE_BASIC_REJECT_RECEIVED)
         elif isinstance(value, commands.Basic.Return):
-            self._set_state(STATE_BASIC_RETURN_RECEIVED)
             self._message = message.Message(value)
         elif isinstance(value, commands.Channel.Close):
             self._set_state(STATE_CHANNEL_CLOSE_RECEIVED)
@@ -1543,13 +1488,10 @@ class Client(state.StateManager):
         elif isinstance(value, commands.Confirm.SelectOk):
             self._set_state(STATE_CONFIRM_SELECTOK_RECEIVED)
         elif isinstance(value, header.ContentHeader):
-            self._set_state(STATE_CONTENT_HEADER_RECEIVED)
             self._message.header = value
         elif value.name == 'ContentBody':
-            self._set_state(STATE_CONTENT_BODY_RECEIVED)
             self._message.body_frames.append(value)
             if self._message.is_complete:
-                self._set_state(STATE_MESSAGE_ASSEMBLED)
                 if isinstance(self._message.method, commands.Basic.Deliver):
                     self._execute_callback(
                         self._consumers[self._message.consumer_tag],
@@ -1691,9 +1633,9 @@ class Client(state.StateManager):
         if not self._delivery_tags:
             return
         for tag in range(min(self._delivery_tags.keys()), delivery_tag + 1):
-            if tag in self._delivery_tags:
-                self._confirmation_result[tag] = ack
-                self._delivery_tags[tag].set()
+            if tag in self._delivery_tags \
+                    and not self._delivery_tags[tag].done():
+                self._delivery_tags[tag].set_result(ack)
 
     @staticmethod
     def _validate_bool(name: str, value: typing.Any) -> None:
