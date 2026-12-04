@@ -219,6 +219,7 @@ class Channel0(state.StateManager):
                 self._loop.time() - self._last_heartbeat)
             self._logger.critical(msg)
             self._heartbeat_timer = None
+            self._transport.close()
             self._on_remote_close(599, 'Too many missed heartbeats')
         else:
             if self._heartbeat_timer:

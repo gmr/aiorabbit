@@ -228,6 +228,7 @@ class HeartbeatCheckTestCase(TestCase):
             self.channel0._heartbeat_check()
             self.on_remote_close.assert_called_once_with(
                 599, 'Too many missed heartbeats')
+            self.transport.close.assert_called_once_with()
 
 
 class InvalidFrameTestCase(TestCase):

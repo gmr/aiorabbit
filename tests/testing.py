@@ -92,10 +92,16 @@ class ClientTestCase(AsyncTestCase):
         can leave self.client in a closed or failed state.
 
         """
+        errors = []
         async with aiorabbit.connect(
                 self.rabbitmq_url, loop=self.loop) as rabbitmq:
-            for queue in self.cleanup_queues:
-                await rabbitmq.queue_delete(queue)
+            for queue in self.cleanup_queues:  # Try to delete all, then raise
+                try:
+                    await rabbitmq.queue_delete(queue)
+                except Exception as exc:
+                    errors.append(exc)
+        if errors:
+            raise errors[0]
 
     def assert_state(self, *state):
         self.assertIn(

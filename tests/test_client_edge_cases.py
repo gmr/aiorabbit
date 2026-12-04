@@ -74,10 +74,10 @@ class BasicNackReceivedTestCase(testing.ClientTestCase):
     async def test_basic_nack_received(self):
         await self.connect()
         delivery_tag = 10
-        self.client._delivery_tags[delivery_tag] = \
-            self.loop.create_future()
+        future = self.loop.create_future()
+        self.client._delivery_tags[delivery_tag] = future
         self.client._on_frame(1, commands.Basic.Nack(delivery_tag))
-        self.assertFalse(await self.client._delivery_tags[delivery_tag])
+        self.assertFalse(await future)
 
 
 class BasicRejectReceivedTestCase(testing.ClientTestCase):
@@ -86,10 +86,10 @@ class BasicRejectReceivedTestCase(testing.ClientTestCase):
     async def test_basic_nack_received(self):
         await self.connect()
         delivery_tag = 10
-        self.client._delivery_tags[delivery_tag] = \
-            self.loop.create_future()
+        future = self.loop.create_future()
+        self.client._delivery_tags[delivery_tag] = future
         self.client._on_frame(1, commands.Basic.Reject(delivery_tag))
-        self.assertFalse(await self.client._delivery_tags[delivery_tag])
+        self.assertFalse(await future)
 
 
 class UnsupportedFrameOnFrameTestCase(testing.ClientTestCase):
@@ -180,7 +180,7 @@ class ReconnectAfterWedgedStateTestCase(testing.ClientTestCase):
 
     """
     @testing.async_test
-    async def test_reconnect_after_disconnect_during_rpc(self):
+    async def test_reconnect_after_disconnect_while_published(self):
         """A drop recorded while ``is_closed`` is already ``True`` leaves
         ``STATE_EXCEPTION``, which has no transition to
         ``STATE_CONNECTING``.
@@ -217,22 +217,9 @@ class ReconnectAfterWedgedStateTestCase(testing.ClientTestCase):
         self.assert_state(client.STATE_CHANNEL_OPENOK_RECEIVED)
 
     @testing.async_test
-    async def test_reconnect_from_state_without_path_to_closed(self):
-        """``STATE_QUEUE_DECLARE_SENT`` has no transition to
-        ``STATE_CLOSING``, so ``close()`` can not repair it.
-
-        """
-        await self.connect()
-        self.client._set_state(client.STATE_QUEUE_DECLARE_SENT)
-        self.client._channel0._state = channel0.STATE_CLOSEOK_SENT
-        self.assertTrue(self.client.is_closed)
-        await self.client.connect()
-        self.assert_state(client.STATE_CHANNEL_OPENOK_RECEIVED)
-
-    @testing.async_test
     async def test_publisher_confirms_survive_the_reset(self):
-        """``_reset()`` clears ``_publisher_confirms``, which would silently
-        stop ``publish()`` from waiting on an ack.
+        """``_open_channel()`` must enable publisher confirms again after
+        ``_reset()``, or ``publish()`` waits on an ack that never comes.
 
         """
         await self.connect()

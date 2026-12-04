@@ -27,7 +27,6 @@ class StateManager:
             dict(inspect.getmembers(self))['__module__'])
         self._exception: typing.Optional[Exception] = None
         self._loop: asyncio.AbstractEventLoop = loop
-        self._loop.set_exception_handler(self._on_exception)
         self._state: int = STATE_UNINITIALIZED
         self._state_start: float = self._loop.time()
         self._waits: dict = {}
@@ -56,11 +55,13 @@ class StateManager:
             if wait_id in self._waits[state].keys():
                 del self._waits[state][wait_id]
 
-    def _on_exception(self,
-                      _loop: asyncio.AbstractEventLoop,
-                      context: typing.Dict[str, typing.Any]) -> None:
-        self._logger.debug('Exception on IOLoop: %r', context)
-        self._set_state(STATE_EXCEPTION, context.get('exception'))
+    def _notify(self, value: int) -> None:
+        """Wake the waiters on a state without a transition. Use this for
+        frames that can arrive in any state.
+
+        """
+        for event in self._waits.get(value, {}).values():
+            self._loop.call_soon(event.set)
 
     def _reset_state(self, value: int) -> None:
         self._logger.debug(
@@ -93,9 +94,7 @@ class StateManager:
         self._exception = exc
         self._state = value
         self._state_start = self._loop.time()
-        if self._state in self._waits:
-            [self._loop.call_soon(event.set)
-             for event in self._waits[self._state].values()]
+        self._notify(self._state)
 
     async def _wait_on_state(self, *args) -> int:
         """Wait on a specific state value to transition"""
