@@ -99,6 +99,29 @@ class PublisherConfirmsLifecycleTestCase(LifecycleTestCase):
             await self.client.queue_declare(self.uuid4(), passive=True)
         self.assertTrue(await self.publish())
 
+    @testing.async_test
+    async def test_close_ends_publish_that_waits_on_confirmation(self):
+        await self.connect()
+        await self.client.confirm_select()
+        on_frame = self.client._on_frame
+
+        def drop_ack(channel, value):  # The confirmation never arrives
+            if not isinstance(value, commands.Basic.Ack):
+                on_frame(channel, value)
+
+        self.client._on_frame = drop_ack
+        task = asyncio.ensure_future(self.publish())
+        while not self.client._delivery_tags:
+            await asyncio.sleep(0.01)
+        await self.client.close()
+        with self.assertRaises(exceptions.ConnectionClosedException):
+            await task
+
+    @testing.async_test
+    async def test_publish_raises_when_never_connected(self):
+        with self.assertRaises(exceptions.ConnectionClosedException):
+            await self.client.publish('', self.uuid4(), b'test')
+
 
 class TransactionLifecycleTestCase(LifecycleTestCase):
     """D6: a new channel is not in a transaction"""

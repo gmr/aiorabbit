@@ -658,6 +658,8 @@ class Client(state.StateManager):
             raise TypeError('timestamp must be of type datetime.datetime')
         if user_id:
             self._validate_short_str('user_id', user_id)
+        if self.is_closed:
+            raise exceptions.ConnectionClosedException('Connection is closed')
 
         if isinstance(message_body, str):
             message_body = message_body.encode('utf-8')
@@ -1705,6 +1707,16 @@ class Client(state.StateManager):
         self._connected.clear()
         self._exception = None
         self._protocol = None
+        # Fail the publishes that wait on a confirmation, then wake them,
+        # because a closed connection sends no ack or nack
+        if self._delivery_tags:
+            for future in self._delivery_tags.values():
+                if not future.done():
+                    future.set_exception(
+                        exceptions.ConnectionClosedException(
+                            'Connection closed before the confirmation'))
+            self._delivery_tags = {}
+            self._notify(STATE_BASIC_NACK_RECEIVED)
         self._reset_channel_state()
         if self._transport:
             self._transport.close()
