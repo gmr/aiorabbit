@@ -20,9 +20,11 @@ class LifecycleTestCase(testing.ClientTestCase):
         self.queues = []
 
     def tearDown(self) -> None:
-        if self.queues:
-            self.loop.run_until_complete(self.delete_queues())
-        super().tearDown()
+        try:
+            if self.queues:
+                self.loop.run_until_complete(self.delete_queues())
+        finally:
+            super().tearDown()
 
     async def declare(self, name: str = None) -> str:
         name = name or self.uuid4()
@@ -33,9 +35,17 @@ class LifecycleTestCase(testing.ClientTestCase):
     async def delete_queues(self) -> None:
         cleanup = client.Client(self.rabbitmq_url, loop=self.loop)
         await cleanup.connect()
-        for name in self.queues:
-            await cleanup.queue_delete(name)
-        await cleanup.close()
+        errors = []
+        try:
+            for name in self.queues:  # Try to delete all, then raise
+                try:
+                    await cleanup.queue_delete(name)
+                except Exception as exc:
+                    errors.append(exc)
+        finally:
+            await cleanup.close()
+        if errors:
+            raise errors[0]
 
 
 class ClosedClientRequestTestCase(LifecycleTestCase):
@@ -232,3 +242,71 @@ class InterleavedFrameTestCase(LifecycleTestCase):
         await asyncio.wait_for(task, 2)
         self.assertEqual(received[0].body, b'test')
         self.assertFalse(self.client.is_closed)
+
+
+class IdleChannelCloseTestCase(LifecycleTestCase):
+    """D12: a channel that the broker closes while no request waits must
+    open again before the next request
+
+    """
+    @testing.async_test
+    async def test_request_after_idle_channel_close(self):
+        await self.connect()
+        await self.client.basic_ack(999)  # The broker closes the channel
+        while self.client._channel_open.is_set():
+            await asyncio.sleep(0.01)
+        with self.assertRaises(exceptions.ChannelError):
+            await self.client.basic_ack(1)
+        await asyncio.wait_for(self.declare(), 2)
+        self.assertFalse(self.client.is_closed)
+
+
+class CancelledRequestTestCase(LifecycleTestCase):
+    """D13: a request cancelled before it is sent must not take the reply
+    of the next request
+
+    """
+    def setUp(self) -> None:
+        super().setUp()
+        self.queue = self.uuid4()
+
+    async def cancel_while_locked(self, coro) -> None:
+        async with self.client._rpc_lock:
+            task = asyncio.ensure_future(coro)
+            await asyncio.sleep(0)  # The task waits for the lock
+            task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+
+    @testing.async_test
+    async def test_basic_get_after_cancelled_basic_get(self):
+        await self.connect()
+        await self.declare(self.queue)
+        await self.client.publish('', self.queue, b'test')
+        await asyncio.sleep(0.1)
+        await self.cancel_while_locked(self.client.basic_get(self.queue))
+        msg = await asyncio.wait_for(
+            self.client.basic_get(self.queue, no_ack=True), 2)
+        self.assertEqual(msg.body, b'test')
+
+    @testing.async_test
+    async def test_basic_consume_after_cancelled_basic_consume(self):
+        await self.connect()
+        await self.declare(self.queue)
+        await self.cancel_while_locked(
+            self.client.basic_consume(self.queue, callback=id))
+        received = asyncio.Future()
+        await asyncio.wait_for(self.client.basic_consume(
+            self.queue, no_ack=True, callback=received.set_result), 2)
+        await self.client.publish('', self.queue, b'test')
+        msg = await asyncio.wait_for(received, 2)
+        self.assertEqual(msg.body, b'test')
+
+    @testing.async_test
+    async def test_channel_reset_ends_pending_basic_get(self):
+        await self.connect()
+        future = self.loop.create_future()
+        self.client._get_futures.append(future)
+        self.client._reset_channel_state()
+        self.assertIsNone(future.result())
+        self.assertEqual(len(self.client._get_futures), 0)

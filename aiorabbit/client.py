@@ -534,7 +534,11 @@ class Client(state.StateManager):
             queue, no_local, no_ack, exclusive, arguments,
             lambda m: self._execute_callback(messages.put, m))
         try:
-            while not self.is_closed and consumer_tag in self._consumers:
+            while True:
+                # Yield the buffered messages before the generator ends
+                if messages.empty() and (
+                        self.is_closed or consumer_tag not in self._consumers):
+                    break
                 try:
                     msg = await asyncio.wait_for(
                         messages.get(), timeout=0.1)
@@ -657,6 +661,10 @@ class Client(state.StateManager):
 
         if isinstance(message_body, str):
             message_body = message_body.encode('utf-8')
+        # Open a channel that the broker closed before the delivery tag
+        # increments, because a new channel resets the delivery tags
+        async with self._rpc_lock:
+            await self._reopen_channel()
         self._delivery_tag += 1
         confirmation = None
         if self._publisher_confirms:
@@ -697,16 +705,19 @@ class Client(state.StateManager):
         self._write_frames(*frames)
 
         if confirmation is not None:
-            result = await self._wait_on_state(
-                STATE_BASIC_ACK_RECEIVED,
-                STATE_BASIC_NACK_RECEIVED,
-                STATE_BASIC_REJECT_RECEIVED)
-            if result == STATE_CHANNEL_CLOSE_RECEIVED:
-                err = self._get_last_error()
-                exc_class = exceptions.CLASS_MAPPING.get(
-                    err[0], exceptions.UnknownError)
-                raise exc_class(err[1])
-            return await confirmation
+            # An acknowledgement for a different publish also wakes this
+            # wait, so wait again until this confirmation is done
+            while not confirmation.done():
+                result = await self._wait_on_state(
+                    STATE_BASIC_ACK_RECEIVED,
+                    STATE_BASIC_NACK_RECEIVED,
+                    STATE_BASIC_REJECT_RECEIVED)
+                if result == STATE_CHANNEL_CLOSE_RECEIVED:
+                    err = self._get_last_error()
+                    exc_class = exceptions.CLASS_MAPPING.get(
+                        err[0], exceptions.UnknownError)
+                    raise exc_class(err[1])
+            return confirmation.result()
 
     async def qos_prefetch(self, count=0, per_consumer=True) -> None:
         """Specify the number of messages to pre-allocate for a consumer.
@@ -835,18 +846,28 @@ class Client(state.StateManager):
             raise TypeError('consumer_tag must be of type str')
         future = self._loop.create_future()
         pending = (future, callback)
-        self._pending_consumers.append(pending)
-        try:
-            await self._send_rpc(
-                commands.Basic.Consume(
-                    0, queue, consumer_tag or '', no_local, no_ack, exclusive,
-                    False, arguments),
-                STATE_BASIC_CONSUME_SENT,
-                STATE_BASIC_CONSUMEOK_RECEIVED)
-        except Exception:
-            if pending in self._pending_consumers:
-                self._pending_consumers.remove(pending)
-            raise
+        async with self._rpc_lock:
+            await self._reopen_channel()
+            # No await occurs between the append and the frame write, so a
+            # pending entry always has a Basic.Consume frame
+            self._pending_consumers.append(pending)
+            try:
+                await self._rpc(
+                    commands.Basic.Consume(
+                        0, queue, consumer_tag or '', no_local, no_ack,
+                        exclusive, False, arguments),
+                    STATE_BASIC_CONSUME_SENT,
+                    STATE_BASIC_CONSUMEOK_RECEIVED)
+            except asyncio.CancelledError:
+                if future.done():  # ConsumeOk came before the cancellation
+                    self._cancel_consumer(future.result())
+                else:  # ConsumeOk removes the entry and cancels the consumer
+                    future.cancel()
+                raise
+            except Exception:
+                if pending in self._pending_consumers:
+                    self._pending_consumers.remove(pending)
+                raise
         return await future
 
     async def basic_cancel(self, consumer_tag: str = '') -> None:
@@ -894,17 +915,24 @@ class Client(state.StateManager):
         elif not isinstance(no_ack, bool):
             raise TypeError('no_ack must be of type bool')
         future = self._loop.create_future()
-        self._get_futures.append(future)
-        try:
-            await self._send_rpc(
-                commands.Basic.Get(0, queue, no_ack),
-                STATE_BASIC_GET_SENT,
-                STATE_BASIC_GETEMPTY_RECEIVED,
-                STATE_BASIC_GETOK_RECEIVED)
-        except Exception:
-            if future in self._get_futures:
-                self._get_futures.remove(future)
-            raise
+        async with self._rpc_lock:
+            await self._reopen_channel()
+            # No await occurs between the append and the frame write, so a
+            # pending entry always has a Basic.Get frame
+            self._get_futures.append(future)
+            try:
+                await self._rpc(
+                    commands.Basic.Get(0, queue, no_ack),
+                    STATE_BASIC_GET_SENT,
+                    STATE_BASIC_GETEMPTY_RECEIVED,
+                    STATE_BASIC_GETOK_RECEIVED)
+            except asyncio.CancelledError:
+                future.cancel()  # The reply removes the entry
+                raise
+            except Exception:
+                if future in self._get_futures:
+                    self._get_futures.remove(future)
+                raise
         return await future
 
     async def basic_ack(self,
@@ -925,6 +953,7 @@ class Client(state.StateManager):
             raise TypeError('delivery_tag must be of type int')
         elif not isinstance(multiple, bool):
             raise TypeError('multiple must be of type bool')
+        self._require_open_channel()
         self._write_frames(commands.Basic.Ack(delivery_tag, multiple))
 
     async def basic_nack(self,
@@ -948,6 +977,7 @@ class Client(state.StateManager):
             raise TypeError('multiple must be of type bool')
         elif not isinstance(requeue, bool):
             raise TypeError('requeue must be of type bool')
+        self._require_open_channel()
         self._write_frames(
             commands.Basic.Nack(delivery_tag, multiple, requeue))
 
@@ -968,6 +998,7 @@ class Client(state.StateManager):
             raise TypeError('delivery_tag must be of type int')
         elif not isinstance(requeue, bool):
             raise TypeError('requeue must be of type bool')
+        self._require_open_channel()
         self._write_frames(commands.Basic.Reject(delivery_tag, requeue))
 
     async def basic_publish(self) -> None:
@@ -1482,14 +1513,17 @@ class Client(state.StateManager):
             self._set_state(STATE_BASIC_CANCELOK_RECEIVED)
         elif isinstance(value, commands.Basic.ConsumeOk):
             future, callback = self._pending_consumers.popleft()
-            future.set_result(value.consumer_tag)
             self._consumers[value.consumer_tag] = callback
+            if future.cancelled():  # No caller tracks this consumer
+                self._cancel_consumer(value.consumer_tag)
+            else:
+                future.set_result(value.consumer_tag)
             self._set_state(STATE_BASIC_CONSUMEOK_RECEIVED)
         elif isinstance(value, commands.Basic.Deliver):
             self._message = message.Message(value)
         elif isinstance(value, commands.Basic.GetEmpty):
             self._set_state(STATE_BASIC_GETEMPTY_RECEIVED)
-            self._get_futures.popleft().set_result(None)
+            self._set_get_result(None)
         elif isinstance(value, commands.Basic.GetOk):
             self._set_state(STATE_BASIC_GETOK_RECEIVED)
             self._message = message.Message(value)
@@ -1530,8 +1564,7 @@ class Client(state.StateManager):
                         self._consumers[self._message.consumer_tag],
                         self._pop_message())
                 elif isinstance(self._message.method, commands.Basic.GetOk):
-                    self._get_futures.popleft().set_result(
-                        self._pop_message())
+                    self._set_get_result(self._pop_message())
                 elif self._on_message_return:  # Always Basic.Return
                     self._execute_callback(
                         self._on_message_return, self._pop_message())
@@ -1622,8 +1655,12 @@ class Client(state.StateManager):
     async def _post_wait_on_state(
             self, result: int = 0,
             exc: typing.Optional[exceptions.AIORabbitException] = None,
-            raise_on_channel_close: bool = False) -> int:
-        """Process results from Client._send_rpc and Client._wait_on_state"""
+            raise_on_channel_close: bool = False,
+            lock_held: bool = False) -> int:
+        """Process results from Client._send_rpc and Client._wait_on_state.
+        Set ``lock_held`` when the caller holds the RPC lock.
+
+        """
         if exc:
             await asyncio.sleep(0.001)  # Let pending things happen
             await self._reconnect()
@@ -1632,7 +1669,11 @@ class Client(state.StateManager):
                 err[0], exceptions.UnknownError)
             raise exc_class(err[1])
         if result == STATE_CHANNEL_CLOSE_RECEIVED and self._last_error[0] > 0:
-            await self._open_channel()
+            if lock_held:
+                await self._reopen_channel()
+            else:
+                async with self._rpc_lock:
+                    await self._reopen_channel()
             await asyncio.sleep(0.001)  # Sleep to let pending things happen
             if raise_on_channel_close:
                 err = self._get_last_error()
@@ -1667,10 +1708,14 @@ class Client(state.StateManager):
 
     def _reset_channel_state(self) -> None:
         """Clear the state that ends with the channel. Publishes that wait
-        on a confirmation get ``False``.
+        on a confirmation get ``False``. Gets that wait on a message get
+        ``None``. No reply comes for a pending consume.
 
         """
         self._set_delivery_tag_result(self._delivery_tag, False)
+        while self._get_futures:
+            self._set_get_result(None)
+        self._pending_consumers.clear()
         self._consumers = {}
         self._delivery_tag = 0
         self._message = None
@@ -1691,17 +1736,55 @@ class Client(state.StateManager):
                 *states, STATE_CHANNEL_CLOSE_RECEIVED)
         except exceptions.AIORabbitException as err:
             exc = err
-        return await self._post_wait_on_state(result, exc, True)
+        return await self._post_wait_on_state(result, exc, True, True)
 
     async def _send_rpc(self, value: frame.FrameTypes,
                         new_state: int,
                         *states: int) -> int:
-        """Blocks other RPCs while :meth:`Client._rpc` runs. Channel
-        recovery runs under the lock, so no RPC is sent on a closed channel.
+        """Blocks other RPCs while :meth:`Client._rpc` runs. A channel that
+        the broker closed opens again before the write. Channel recovery
+        always runs under the lock. :meth:`Client._post_wait_on_state` takes
+        the lock when its caller does not hold it, for example
+        :meth:`Client.publish`. Thus no RPC is sent on a closed channel.
 
         """
         async with self._rpc_lock:
+            await self._reopen_channel()
             return await self._rpc(value, new_state, *states)
+
+    def _cancel_consumer(self, consumer_tag: str) -> None:
+        """Stop a consumer that no caller tracks. Messages that the broker
+        sent before the cancel still go to its callback.
+
+        """
+        if not self.is_closed:
+            self._write_frames(commands.Basic.Cancel(consumer_tag, True))
+
+    async def _reopen_channel(self) -> None:
+        """Open a new channel if the broker closed the current one. Call it
+        with the RPC lock held.
+
+        """
+        if not self.is_closed and not self._channel_open.is_set():
+            await self._open_channel()
+
+    def _require_open_channel(self) -> None:
+        """Delivery tags end with their channel, so do not write them to a
+        channel that the broker closed
+
+        """
+        if not self.is_closed and not self._channel_open.is_set():
+            raise exceptions.ChannelError(
+                'The channel closed, so its delivery tags are not valid')
+
+    def _set_get_result(self, value: typing.Optional[message.Message]) -> None:
+        """Remove the oldest pending get and give it the value, unless its
+        caller cancelled it
+
+        """
+        future = self._get_futures.popleft()
+        if not future.done():
+            future.set_result(value)
 
     def _set_delivery_tag_result(self, delivery_tag: int, ack: bool):
         for tag in [t for t in self._delivery_tags if t <= delivery_tag]:
