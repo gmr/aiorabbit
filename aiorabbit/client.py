@@ -1440,15 +1440,18 @@ class Client(state.StateManager):
         refuse the same credentials too (#3).
 
         """
-        for _url in self._urls[1:]:
+        for attempt in range(len(self._urls), 0, -1):
             try:
                 return await self._connect_to_url(lock_held)
             except (OSError, asyncio.TimeoutError) as exc:
                 self._logger.warning('Failed to connect to %s:%s: %r',
                                      self._url.host, self._url.port, exc)
+                # Close the failed attempt, also for the last URL, because
+                # the reconnect does not reset on errors as connect() does
                 self._reset()
+                if attempt == 1:
+                    raise
                 self._urls.append(self._urls.pop(0))
-        await self._connect_to_url(lock_held)
 
     async def _connect_to_url(self, lock_held: bool) -> None:
         self._set_state(STATE_CONNECTING)
@@ -1474,6 +1477,8 @@ class Client(state.StateManager):
             self._on_remote_close)
         self._max_frame_size = float(self._channel0.max_frame_size)
         ssl_enabled = self._url.scheme == 'amqps'
+        # The TCP setup and the handshake share one timeout per URL
+        deadline = self._loop.time() + self._connect_timeout
         future = self._loop.create_connection(
             lambda: protocol.AMQP(
                 self._on_connected,
@@ -1486,8 +1491,9 @@ class Client(state.StateManager):
             future, timeout=self._connect_timeout)
         self._max_frame_size = float(self._channel0.max_frame_size)
         # A node that accepts the socket, then stalls, must time out too
-        if await asyncio.wait_for(self._channel0.open(self._transport),
-                                  timeout=self._connect_timeout):
+        if await asyncio.wait_for(
+                self._channel0.open(self._transport),
+                timeout=max(deadline - self._loop.time(), 0)):
             return self._set_state(STATE_OPENED)
         # To catch connection errors
         await self._wait_on_state(STATE_OPENED, lock_held=lock_held)
