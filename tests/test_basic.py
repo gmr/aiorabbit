@@ -134,7 +134,8 @@ class BasicGetTestCase(testing.ClientTestCase):
         routing_key = '#'
         msg_body = uuid.uuid4().bytes
         await self.connect()
-        msg_count, consumer_count = await self.client.queue_declare(queue, durable=True)
+        msg_count, consumer_count = await self.client.queue_declare(
+            queue, durable=True)
         self.assertEqual(msg_count, 0)
         self.assertEqual(consumer_count, 0)
         result = await self.client.basic_get(queue)

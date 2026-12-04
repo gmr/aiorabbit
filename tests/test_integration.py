@@ -150,10 +150,12 @@ class ConsumeTestCase(testing.ClientTestCase):
         for message in messages:
             await self.client.publish(self.exchange, self.queue, message)
 
-        msgs, _consumers = await self.client.queue_declare(self.queue, durable=True)
+        msgs, _consumers = await self.client.queue_declare(
+            self.queue, durable=True)
         while msgs < len(messages):
             await asyncio.sleep(0.5)
-            msgs, consumers = await self.client.queue_declare(self.queue, durable=True)
+            msgs, consumers = await self.client.queue_declare(
+                self.queue, durable=True)
         return messages
 
     @testing.async_test
@@ -164,7 +166,8 @@ class ConsumeTestCase(testing.ClientTestCase):
             await self.client.basic_ack(message.delivery_tag)
             if not messages:
                 break
-        msgs, _consumers = await self.client.queue_declare(self.queue, durable=True)
+        msgs, _consumers = await self.client.queue_declare(
+            self.queue, durable=True)
         self.assertEqual(msgs, 0)
 
 
@@ -179,7 +182,8 @@ class ContextManagerConsumeTestCase(ConsumeTestCase):
                 await rabbitmq.basic_ack(message.delivery_tag)
                 if not messages:
                     break
-        msgs, _consumers = await self.client.queue_declare(self.queue, durable=True)
+        msgs, _consumers = await self.client.queue_declare(
+            self.queue, durable=True)
         self.assertEqual(msgs, 0)
 
     @testing.async_test
@@ -197,7 +201,8 @@ class ContextManagerConsumeTestCase(ConsumeTestCase):
         with self.assertRaises(exceptions.ConnectionClosedException):
             await consume_messages()
 
-        msgs, _consumers = await self.client.queue_declare(self.queue, durable=True)
+        msgs, _consumers = await self.client.queue_declare(
+            self.queue, durable=True)
         self.assertEqual(msgs, 0)
 
     @testing.async_test
@@ -215,5 +220,6 @@ class ContextManagerConsumeTestCase(ConsumeTestCase):
         with self.assertRaises(exceptions.ConnectionClosedException):
             await consume_messages()
 
-        msgs, _consumers = await self.client.queue_declare(self.queue, durable=True)
+        msgs, _consumers = await self.client.queue_declare(
+            self.queue, durable=True)
         self.assertEqual(msgs, 0)

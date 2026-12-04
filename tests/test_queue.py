@@ -10,7 +10,8 @@ class QueueTestCase(testing.ClientTestCase):
         exchange = 'amq.direct'
         routing_key = '#'
         await self.connect()
-        msg_count, consumer_count = await self.client.queue_declare(queue, durable=True)
+        msg_count, consumer_count = await self.client.queue_declare(
+            queue, durable=True)
         self.assertEqual(msg_count, 0)
         self.assertEqual(consumer_count, 0)
         await self.client.queue_bind(queue, exchange, routing_key)
@@ -46,7 +47,8 @@ class QueueTestCase(testing.ClientTestCase):
     async def test_queue_declare(self):
         queue = self.uuid4()
         await self.connect()
-        msg_count, consumer_count = await self.client.queue_declare(queue, durable=True)
+        msg_count, consumer_count = await self.client.queue_declare(
+            queue, durable=True)
         self.assertEqual(msg_count, 0)
         self.assertEqual(consumer_count, 0)
         msg_count, consumer_count = await self.client.queue_declare(
