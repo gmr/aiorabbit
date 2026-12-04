@@ -1598,6 +1598,14 @@ class Client(state.StateManager):
             self._notify(STATE_BASIC_REJECT_RECEIVED)
         elif isinstance(value, commands.Basic.Return):
             self._message = message.Message(value)
+        elif isinstance(value, commands.Channel.Close) \
+                and self._state == STATE_CHANNEL_CLOSE_SENT:
+            # Both peers closed the channel at the same time. Wait for the
+            # CloseOk of the close that we sent (#33). Do not send a CloseOk:
+            # RabbitMQ can reply to it with a connection error
+            # (command_invalid), and the connection closes next.
+            self._logger.warning('Channel closed by the server (%i) %s',
+                                 value.reply_code, value.reply_text)
         elif isinstance(value, commands.Channel.Close):
             self._set_state(STATE_CHANNEL_CLOSE_RECEIVED)
             self._write_frames(commands.Channel.CloseOk())
