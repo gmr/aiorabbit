@@ -240,6 +240,14 @@ class ReconnectAfterWedgedStateTestCase(testing.ClientTestCase):
         self.assertFalse(self.client.is_closed)
 
     @testing.async_test
+    async def test_connect_when_open_keeps_the_status(self):
+        """A rejected ``connect()`` must not mark an open client closed"""
+        await self.connect()
+        with self.assertRaises(exceptions.StateTransitionError):
+            await self.client.connect()
+        self.assertFalse(self.client.is_closed)
+
+    @testing.async_test
     async def test_reconnect_after_remote_close_exception(self):
         """``STATE_EXCEPTION`` has no transition to ``STATE_CONNECTING``"""
         await self.connect()

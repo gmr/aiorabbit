@@ -1468,8 +1468,9 @@ class Client(state.StateManager):
                     raise
 
     async def _connect_to_url(self, lock_held: bool) -> None:
-        self._status = _ConnectionStatus.CONNECTING
+        # Set the status only after the transition, which can fail
         self._set_state(STATE_CONNECTING)
+        self._status = _ConnectionStatus.CONNECTING
         port = self._url.port
         if port is None:
             port = 5671 if self._url.scheme == 'amqps' else 5672
