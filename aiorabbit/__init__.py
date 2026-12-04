@@ -16,7 +16,7 @@ LOGGER = logging.getLogger('aiorabbit')
 
 
 @contextlib.asynccontextmanager
-async def connect(url: str = DEFAULT_URL,
+async def connect(url: typing.Union[str, typing.Sequence[str]] = DEFAULT_URL,
                   locale: str = DEFAULT_LOCALE,
                   product: str = DEFAULT_PRODUCT,
                   loop: typing.Optional[asyncio.AbstractEventLoop] = None,
@@ -32,7 +32,8 @@ async def connect(url: str = DEFAULT_URL,
        async with aiorabbit.connect(RABBITMQ_URL) as client:
             await client.exchange_declare('test', 'topic')
 
-    :param url: The URL to connect to RabbitMQ with
+    :param url: The URL to connect to RabbitMQ with, or a list of URLs for
+        the nodes of a cluster
     :param locale: The locale for the connection, default `en-US`
     :param product: The product name for the connection, default `aiorabbit`
     :param loop: Optional :mod:`asyncio` event loop to use

@@ -306,7 +306,11 @@ class Client(state.StateManager):
         :meth:`Client.qos_prefetch` provide a higher-level and more opinionated
         implementation than their respected AMQ RPC methods.
 
-    :param url: The URL to connect to RabbitMQ with
+    :param url: The URL to connect to RabbitMQ with, or a list of URLs for
+        the nodes of a cluster. The client tries each URL in turn until one
+        connects, also when it reconnects. The ``connection_timeout`` query
+        argument applies to each URL.
+    :type url: str or list[str]
     :param locale: The locale to specify for the RabbitMQ connection
     :param product: The project name to specify for the RabbitMQ connection
     :param loop: An optional IO Loop to specify, if unspecified,
@@ -331,7 +335,7 @@ class Client(state.StateManager):
     STATE_TRANSITIONS = _STATE_TRANSITIONS
 
     def __init__(self,
-                 url: str = DEFAULT_URL,
+                 url: typing.Union[str, typing.Sequence[str]] = DEFAULT_URL,
                  locale: str = DEFAULT_LOCALE,
                  product: str = DEFAULT_PRODUCT,
                  loop: typing.Optional[asyncio.AbstractEventLoop] = None,
@@ -365,7 +369,10 @@ class Client(state.StateManager):
         self._ssl_context = ssl_context
         self._transactional = False
         self._transport: typing.Optional[asyncio.Transport] = None
-        self._url = yarl.URL(url)
+        self._urls = [yarl.URL(url)] if isinstance(url, str) \
+            else [yarl.URL(value) for value in url]
+        if not self._urls:
+            raise ValueError('url must contain at least one URL')
         self._set_state(STATE_DISCONNECTED)
 
     async def connect(self) -> None:
@@ -1428,6 +1435,22 @@ class Client(state.StateManager):
         self._reset()
 
     async def _connect(self, lock_held: bool = False) -> None:
+        """Try each URL once, starting with the URL that connected last.
+        Only network errors move to the next URL, because the other nodes
+        refuse the same credentials too (#3).
+
+        """
+        for _url in self._urls[1:]:
+            try:
+                return await self._connect_to_url(lock_held)
+            except (OSError, asyncio.TimeoutError) as exc:
+                self._logger.warning('Failed to connect to %s:%s: %r',
+                                     self._url.host, self._url.port, exc)
+                self._reset()
+                self._urls.append(self._urls.pop(0))
+        await self._connect_to_url(lock_held)
+
+    async def _connect_to_url(self, lock_held: bool) -> None:
         self._set_state(STATE_CONNECTING)
         port = self._url.port
         if port is None:
@@ -1462,10 +1485,17 @@ class Client(state.StateManager):
         self._transport, self._protocol = await asyncio.wait_for(
             future, timeout=self._connect_timeout)
         self._max_frame_size = float(self._channel0.max_frame_size)
-        if await self._channel0.open(self._transport):
+        # A node that accepts the socket, then stalls, must time out too
+        if await asyncio.wait_for(self._channel0.open(self._transport),
+                                  timeout=self._connect_timeout):
             return self._set_state(STATE_OPENED)
         # To catch connection errors
         await self._wait_on_state(STATE_OPENED, lock_held=lock_held)
+
+    @property
+    def _url(self) -> yarl.URL:
+        """The URL to connect to now"""
+        return self._urls[0]
 
     @property
     def _connect_timeout(self) -> float:

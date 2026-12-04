@@ -1,0 +1,59 @@
+"""Connect to the next URL when a node is not available.
+See https://github.com/gmr/aiorabbit/issues/3
+
+"""
+import asyncio
+
+import yarl
+
+from aiorabbit import client
+from . import testing
+
+
+class ClusterTestCase(testing.ClientTestCase):
+
+    def setUp(self) -> None:
+        super().setUp()
+        # Port 1 refuses the connection, as a node that is down does
+        self.down_url = str(yarl.URL(self.rabbitmq_url).with_port(1)
+                            .update_query(connection_timeout='0.5'))
+        self.up_port = yarl.URL(self.rabbitmq_url).port
+
+    @testing.async_test
+    async def test_connect_fails_when_no_url_is_available(self):
+        self.client = client.Client(
+            [self.down_url, self.down_url], loop=self.loop)
+        with self.assertRaises(OSError):
+            await self.client.connect()
+
+    @testing.async_test
+    async def test_connect_and_reconnect_to_next_url(self):
+        self.client = client.Client(
+            [self.down_url, self.rabbitmq_url], loop=self.loop)
+        await self.connect()
+        self.assertEqual(self.client._url.port, self.up_port)
+        # Reconnect starts with the URL that connected
+        async with self.client._rpc_lock:
+            await self.client._reconnect()
+        self.assertEqual(self.client._url.port, self.up_port)
+        await self.client.queue_declare(self.uuid4(), exclusive=True)
+
+    def test_no_urls(self):
+        with self.assertRaises(ValueError):
+            client.Client([], loop=self.loop)
+
+    @testing.async_test
+    async def test_connect_after_node_that_does_not_answer(self):
+        # A node that accepts the TCP connection, then sends nothing
+        server = await asyncio.start_server(
+            lambda _reader, _writer: None, 'localhost', 0)
+        port = server.sockets[0].getsockname()[1]
+        silent_url = yarl.URL(self.rabbitmq_url).with_port(port) \
+            .update_query(connection_timeout='0.5')
+        self.client = client.Client(
+            [str(silent_url), self.rabbitmq_url], loop=self.loop)
+        try:
+            await self.connect()
+        finally:
+            server.close()
+        self.assertEqual(self.client._url.port, self.up_port)
