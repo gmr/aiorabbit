@@ -373,8 +373,10 @@ class SimultaneousChannelCloseTestCase(LifecycleTestCase):
     async def test_channel_close_while_close_sent(self):
         await self.connect()
         self.client._set_state(client.STATE_CHANNEL_CLOSE_SENT)
-        self.client._on_frame(
-            1, commands.Channel.Close(404, 'NOT_FOUND', 60, 40))
+        with mock.patch.object(self.client, '_write_frames') as write:
+            self.client._on_frame(
+                1, commands.Channel.Close(404, 'NOT_FOUND', 60, 40))
+        write.assert_not_called()  # No Channel.CloseOk, see issue #33
         self.assert_state(client.STATE_CHANNEL_CLOSE_SENT)
         self.client._on_frame(1, commands.Channel.CloseOk())
         self.assert_state(client.STATE_CHANNEL_CLOSEOK_RECEIVED)
