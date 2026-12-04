@@ -10,7 +10,35 @@ from aiorabbit import channel0, client, exceptions
 from . import testing
 
 
-class ClosedClientRequestTestCase(testing.ClientTestCase):
+class LifecycleTestCase(testing.ClientTestCase):
+    """Declare durable queues and delete them after each test, also when
+    the test fails or the test client is closed
+
+    """
+    def setUp(self) -> None:
+        super().setUp()
+        self.queues = []
+
+    def tearDown(self) -> None:
+        if self.queues:
+            self.loop.run_until_complete(self.delete_queues())
+        super().tearDown()
+
+    async def declare(self, name: str = None) -> str:
+        name = name or self.uuid4()
+        self.queues.append(name)
+        await self.client.queue_declare(name, durable=True)
+        return name
+
+    async def delete_queues(self) -> None:
+        cleanup = client.Client(self.rabbitmq_url, loop=self.loop)
+        await cleanup.connect()
+        for name in self.queues:
+            await cleanup.queue_delete(name)
+        await cleanup.close()
+
+
+class ClosedClientRequestTestCase(LifecycleTestCase):
     """D1: a request on a closed client must raise, not return stale data"""
 
     @testing.async_test
@@ -19,10 +47,10 @@ class ClosedClientRequestTestCase(testing.ClientTestCase):
         self.client._channel0._state = channel0.STATE_CLOSEOK_SENT
         self.assertTrue(self.client.is_closed)
         with self.assertRaises(exceptions.ConnectionClosedException):
-            await self.client.queue_declare(self.uuid4())
+            await self.declare()
 
 
-class LoopExceptionHandlerTestCase(testing.ClientTestCase):
+class LoopExceptionHandlerTestCase(LifecycleTestCase):
     """D2: the client must not take over the loop exception handler"""
 
     @testing.async_test
@@ -33,10 +61,10 @@ class LoopExceptionHandlerTestCase(testing.ClientTestCase):
             'message': 'Unrelated failure',
             'exception': RuntimeError('Unrelated failure')})
         self.assertFalse(self.client.is_closed)
-        await self.client.queue_declare(self.uuid4())
+        await self.declare()
 
 
-class TransportCleanupTestCase(testing.ClientTestCase):
+class TransportCleanupTestCase(LifecycleTestCase):
     """D3: an old socket must be closed when the client drops it"""
 
     @testing.async_test
@@ -55,7 +83,7 @@ class TransportCleanupTestCase(testing.ClientTestCase):
         self.assertTrue(transport.is_closing())
 
 
-class PublisherConfirmsLifecycleTestCase(testing.ClientTestCase):
+class PublisherConfirmsLifecycleTestCase(LifecycleTestCase):
     """D4 and D5: publisher confirms must work on every new channel"""
 
     async def publish(self) -> bool:
@@ -88,7 +116,7 @@ class PublisherConfirmsLifecycleTestCase(testing.ClientTestCase):
         self.assertTrue(await self.publish())
 
 
-class TransactionLifecycleTestCase(testing.ClientTestCase):
+class TransactionLifecycleTestCase(LifecycleTestCase):
     """D6: a new channel is not in a transaction"""
 
     @testing.async_test
@@ -101,7 +129,7 @@ class TransactionLifecycleTestCase(testing.ClientTestCase):
             await self.client.tx_rollback()
 
 
-class ConsumerLifecycleTestCase(testing.ClientTestCase):
+class ConsumerLifecycleTestCase(LifecycleTestCase):
     """D7, D8 and D11: consumers end with their channel"""
 
     def setUp(self) -> None:
@@ -114,7 +142,7 @@ class ConsumerLifecycleTestCase(testing.ClientTestCase):
         await self.connect()
         with self.assertRaises(exceptions.NotFound):
             await self.client.basic_consume(self.queue, callback=id)
-        await self.client.queue_declare(self.queue)
+        await self.declare(self.queue)
         received = asyncio.Future()
         await asyncio.wait_for(self.client.basic_consume(
             self.queue, no_ack=True, callback=received.set_result), 2)
@@ -126,7 +154,7 @@ class ConsumerLifecycleTestCase(testing.ClientTestCase):
     async def test_consume_ends_after_channel_error(self):
         """D8"""
         await self.connect()
-        await self.client.queue_declare(self.queue)
+        await self.declare(self.queue)
         await self.client.publish('', self.queue, b'test')
 
         async def consume():
@@ -137,13 +165,12 @@ class ConsumerLifecycleTestCase(testing.ClientTestCase):
 
         await asyncio.wait_for(consume(), 2)
         self.assertFalse(self.client.is_closed)
-        await self.client.queue_delete(self.queue)
 
     @testing.async_test
     async def test_consume_ends_on_server_cancel(self):
         """D11"""
         await self.connect()
-        await self.client.queue_declare(self.queue)
+        await self.declare(self.queue)
         other = client.Client(self.rabbitmq_url, loop=self.loop)
         await other.connect()
 
@@ -157,18 +184,18 @@ class ConsumerLifecycleTestCase(testing.ClientTestCase):
         await other.close()
         await asyncio.wait_for(task, 2)
         self.assertFalse(self.client.is_closed)
-        await self.client.queue_declare(self.uuid4())
+        await self.declare()
 
 
-class ConcurrentBasicGetTestCase(testing.ClientTestCase):
+class ConcurrentBasicGetTestCase(LifecycleTestCase):
     """D9: each basic_get must receive its own reply"""
 
     @testing.async_test
     async def test_concurrent_basic_get(self):
         await self.connect()
         full, empty = self.uuid4(), self.uuid4()
-        await self.client.queue_declare(full)
-        await self.client.queue_declare(empty)
+        await self.declare(full)
+        await self.declare(empty)
         await self.client.publish('', full, b'test')
         await asyncio.sleep(0.1)
         msg, nothing = await asyncio.wait_for(asyncio.gather(
@@ -176,11 +203,9 @@ class ConcurrentBasicGetTestCase(testing.ClientTestCase):
             self.client.basic_get(empty)), 2)
         self.assertEqual(msg.body, b'test')
         self.assertIsNone(nothing)
-        await self.client.queue_delete(full)
-        await self.client.queue_delete(empty)
 
 
-class InterleavedFrameTestCase(testing.ClientTestCase):
+class InterleavedFrameTestCase(LifecycleTestCase):
     """D10: frames the broker pushes, and frames sent without a reply, must
     not break a request that is waiting for its reply
 
@@ -189,7 +214,7 @@ class InterleavedFrameTestCase(testing.ClientTestCase):
     async def test_publish_while_request_is_waiting(self):
         await self.connect()
         await asyncio.wait_for(asyncio.gather(
-            self.client.queue_declare(self.uuid4()),
+            self.declare(),
             self.client.publish('', self.uuid4(), b'test')), 2)
         self.assertFalse(self.client.is_closed)
 
@@ -198,7 +223,7 @@ class InterleavedFrameTestCase(testing.ClientTestCase):
         await self.connect()
         received = []
         self.client._consumers['ctag'] = received.append
-        task = asyncio.ensure_future(self.client.queue_declare(self.uuid4()))
+        task = asyncio.ensure_future(self.declare())
         await asyncio.sleep(0)  # The request is sent and waits for a reply
         self.assert_state(client.STATE_QUEUE_DECLARE_SENT)
         self.client._on_frame(1, commands.Basic.Deliver('ctag', 1))
