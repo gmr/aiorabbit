@@ -1,7 +1,8 @@
 import asyncio
 import os
+from unittest import mock
 
-from pamqp import base, commands
+from pamqp import base, body, commands, header
 
 from aiorabbit import channel0, client, exceptions, state
 from . import testing
@@ -113,6 +114,27 @@ class SingleConfirmationTestCase(testing.ClientTestCase):
         self.client._on_frame(1, commands.Basic.Ack(2, multiple=True))
         self.assertTrue(await first)
         self.assertTrue(await second)
+
+
+class DeliveryDuringRPCTestCase(testing.ClientTestCase):
+
+    @testing.async_test
+    async def test_deliver_before_rpc_reply(self):
+        await self.connect()
+        channel, received = self.client._channel, []
+        self.client._consumers['ctag'] = received.append
+        with mock.patch.object(self.client, '_write_frames'):
+            task = asyncio.ensure_future(
+                self.client.queue_declare('test', passive=True))
+            await asyncio.sleep(0.01)
+            self.client._on_frame(channel, commands.Basic.Deliver('ctag', 1))
+            self.client._on_frame(channel, header.ContentHeader(body_size=4))
+            self.client._on_frame(channel, body.ContentBody(b'test'))
+            self.assertFalse(task.done())
+            self.client._on_frame(
+                channel, commands.Queue.DeclareOk('test', 3, 1))
+            self.assertEqual(await task, (3, 1))
+        self.assertEqual(received[0].body, b'test')
 
 
 class UnsupportedFrameOnFrameTestCase(testing.ClientTestCase):
