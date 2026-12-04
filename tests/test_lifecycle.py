@@ -1,0 +1,209 @@
+"""Tests for connection and channel lifecycle defects found by a review of
+the client state handling. Each test case names the defect it covers.
+
+"""
+import asyncio
+
+from pamqp import body, commands, header
+
+from aiorabbit import channel0, client, exceptions
+from . import testing
+
+
+class ClosedClientRequestTestCase(testing.ClientTestCase):
+    """D1: a request on a closed client must raise, not return stale data"""
+
+    @testing.async_test
+    async def test_queue_declare_raises_when_closed(self):
+        await self.connect()
+        self.client._channel0._state = channel0.STATE_CLOSEOK_SENT
+        self.assertTrue(self.client.is_closed)
+        with self.assertRaises(exceptions.ConnectionClosedException):
+            await self.client.queue_declare(self.uuid4())
+
+
+class LoopExceptionHandlerTestCase(testing.ClientTestCase):
+    """D2: the client must not take over the loop exception handler"""
+
+    @testing.async_test
+    async def test_unrelated_exception_does_not_close_client(self):
+        await self.connect()
+        self.assertIsNone(self.loop.get_exception_handler())
+        self.loop.call_exception_handler({
+            'message': 'Unrelated failure',
+            'exception': RuntimeError('Unrelated failure')})
+        self.assertFalse(self.client.is_closed)
+        await self.client.queue_declare(self.uuid4())
+
+
+class TransportCleanupTestCase(testing.ClientTestCase):
+    """D3: an old socket must be closed when the client drops it"""
+
+    @testing.async_test
+    async def test_reset_closes_transport(self):
+        await self.connect()
+        transport = self.client._transport
+        self.client._reset()
+        self.assertTrue(transport.is_closing())
+
+    @testing.async_test
+    async def test_close_when_closed_closes_transport(self):
+        await self.connect()
+        transport = self.client._transport
+        self.client._channel0._state = channel0.STATE_CLOSEOK_SENT
+        await self.client.close()
+        self.assertTrue(transport.is_closing())
+
+
+class PublisherConfirmsLifecycleTestCase(testing.ClientTestCase):
+    """D4 and D5: publisher confirms must work on every new channel"""
+
+    async def publish(self) -> bool:
+        return await asyncio.wait_for(
+            self.client.publish('', self.uuid4(), self.uuid4()), 2)
+
+    @testing.async_test
+    async def test_publish_after_channel_error(self):
+        await self.connect()
+        await self.client.confirm_select()
+        with self.assertRaises(exceptions.NotFound):
+            await self.client.publish(self.uuid4(), self.uuid4(), b'')
+        self.assertTrue(await self.publish())
+
+    @testing.async_test
+    async def test_publish_after_reconnect(self):
+        await self.connect()
+        await self.client.confirm_select()
+        self.assertTrue(await self.publish())
+        await self.client._reconnect()
+        self.assertTrue(await self.publish())
+
+    @testing.async_test
+    async def test_publish_after_rpc_channel_error(self):
+        await self.connect()
+        await self.client.confirm_select()
+        self.assertTrue(await self.publish())
+        with self.assertRaises(exceptions.NotFound):
+            await self.client.queue_declare(self.uuid4(), passive=True)
+        self.assertTrue(await self.publish())
+
+
+class TransactionLifecycleTestCase(testing.ClientTestCase):
+    """D6: a new channel is not in a transaction"""
+
+    @testing.async_test
+    async def test_rollback_after_channel_error(self):
+        await self.connect()
+        await self.client.tx_select()
+        with self.assertRaises(exceptions.NotFound):
+            await self.client.queue_declare(self.uuid4(), passive=True)
+        with self.assertRaises(exceptions.NoTransactionError):
+            await self.client.tx_rollback()
+
+
+class ConsumerLifecycleTestCase(testing.ClientTestCase):
+    """D7, D8 and D11: consumers end with their channel"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.queue = self.uuid4()
+
+    @testing.async_test
+    async def test_basic_consume_after_failed_consume(self):
+        """D7"""
+        await self.connect()
+        with self.assertRaises(exceptions.NotFound):
+            await self.client.basic_consume(self.queue, callback=id)
+        await self.client.queue_declare(self.queue)
+        received = asyncio.Future()
+        await asyncio.wait_for(self.client.basic_consume(
+            self.queue, no_ack=True, callback=received.set_result), 2)
+        await self.client.publish('', self.queue, b'test')
+        msg = await asyncio.wait_for(received, 2)
+        self.assertEqual(msg.body, b'test')
+
+    @testing.async_test
+    async def test_consume_ends_after_channel_error(self):
+        """D8"""
+        await self.connect()
+        await self.client.queue_declare(self.queue)
+        await self.client.publish('', self.queue, b'test')
+
+        async def consume():
+            async for _msg in self.client.consume(self.queue, no_ack=True):
+                with self.assertRaises(exceptions.NotFound):
+                    await self.client.queue_declare(
+                        self.uuid4(), passive=True)
+
+        await asyncio.wait_for(consume(), 2)
+        self.assertFalse(self.client.is_closed)
+        await self.client.queue_delete(self.queue)
+
+    @testing.async_test
+    async def test_consume_ends_on_server_cancel(self):
+        """D11"""
+        await self.connect()
+        await self.client.queue_declare(self.queue)
+        other = client.Client(self.rabbitmq_url, loop=self.loop)
+        await other.connect()
+
+        async def consume():
+            async for _msg in self.client.consume(self.queue):
+                pass  # pragma: nocover
+
+        task = asyncio.ensure_future(consume())
+        await asyncio.sleep(0.1)
+        await other.queue_delete(self.queue)
+        await other.close()
+        await asyncio.wait_for(task, 2)
+        self.assertFalse(self.client.is_closed)
+        await self.client.queue_declare(self.uuid4())
+
+
+class ConcurrentBasicGetTestCase(testing.ClientTestCase):
+    """D9: each basic_get must receive its own reply"""
+
+    @testing.async_test
+    async def test_concurrent_basic_get(self):
+        await self.connect()
+        full, empty = self.uuid4(), self.uuid4()
+        await self.client.queue_declare(full)
+        await self.client.queue_declare(empty)
+        await self.client.publish('', full, b'test')
+        await asyncio.sleep(0.1)
+        msg, nothing = await asyncio.wait_for(asyncio.gather(
+            self.client.basic_get(full, no_ack=True),
+            self.client.basic_get(empty)), 2)
+        self.assertEqual(msg.body, b'test')
+        self.assertIsNone(nothing)
+        await self.client.queue_delete(full)
+        await self.client.queue_delete(empty)
+
+
+class InterleavedFrameTestCase(testing.ClientTestCase):
+    """D10: frames the broker pushes, and frames sent without a reply, must
+    not break a request that is waiting for its reply
+
+    """
+    @testing.async_test
+    async def test_publish_while_request_is_waiting(self):
+        await self.connect()
+        await asyncio.wait_for(asyncio.gather(
+            self.client.queue_declare(self.uuid4()),
+            self.client.publish('', self.uuid4(), b'test')), 2)
+        self.assertFalse(self.client.is_closed)
+
+    @testing.async_test
+    async def test_delivery_while_request_is_waiting(self):
+        await self.connect()
+        received = []
+        self.client._consumers['ctag'] = received.append
+        task = asyncio.ensure_future(self.client.queue_declare(self.uuid4()))
+        await asyncio.sleep(0)  # The request is sent and waits for a reply
+        self.assert_state(client.STATE_QUEUE_DECLARE_SENT)
+        self.client._on_frame(1, commands.Basic.Deliver('ctag', 1))
+        self.client._on_frame(1, header.ContentHeader(body_size=4))
+        self.client._on_frame(1, body.ContentBody(b'test'))
+        await asyncio.wait_for(task, 2)
+        self.assertEqual(received[0].body, b'test')
+        self.assertFalse(self.client.is_closed)

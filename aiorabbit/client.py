@@ -179,11 +179,9 @@ _IDLE_STATE = [
     STATE_TX_COMMIT_SENT,
     STATE_TX_ROLLBACK_SENT,
     STATE_BASIC_CONSUME_SENT,
-    STATE_BASIC_DELIVER_RECEIVED,
     STATE_BASIC_GET_SENT,
     STATE_BASIC_QOS_SENT,
     STATE_BASIC_RECOVER_SENT,
-    STATE_MESSAGE_PUBLISHED,
     STATE_CLOSING,
     STATE_CLOSED
 ]
@@ -206,7 +204,9 @@ _STATE_TRANSITIONS = {
     STATE_CHANNEL_CLOSEOK_SENT: [STATE_OPENING_CHANNEL],
     STATE_CHANNEL_FLOW_RECEIVED: [STATE_CHANNEL_FLOWOK_SENT],
     STATE_CHANNEL_FLOWOK_SENT: _IDLE_STATE,
-    STATE_CONFIRM_SELECT_SENT: [STATE_CONFIRM_SELECTOK_RECEIVED],
+    STATE_CONFIRM_SELECT_SENT: [
+        STATE_CHANNEL_CLOSE_RECEIVED,
+        STATE_CONFIRM_SELECTOK_RECEIVED],
     STATE_CONFIRM_SELECTOK_RECEIVED: _IDLE_STATE,
     STATE_EXCHANGE_BIND_SENT: [
         STATE_CHANNEL_CLOSE_RECEIVED,
@@ -244,57 +244,37 @@ _STATE_TRANSITIONS = {
         STATE_CHANNEL_CLOSE_RECEIVED,
         STATE_QUEUE_UNBINDOK_RECEIVED],
     STATE_QUEUE_UNBINDOK_RECEIVED: _IDLE_STATE,
-    STATE_TX_SELECT_SENT: [STATE_TX_SELECTOK_RECEIVED],
+    STATE_TX_SELECT_SENT: [
+        STATE_CHANNEL_CLOSE_RECEIVED, STATE_TX_SELECTOK_RECEIVED],
     STATE_TX_SELECTOK_RECEIVED: _IDLE_STATE + [
         STATE_TX_COMMIT_SENT,
         STATE_TX_ROLLBACK_SENT
     ],
-    STATE_TX_COMMIT_SENT: [STATE_TX_COMMITOK_RECEIVED],
+    STATE_TX_COMMIT_SENT: [
+        STATE_CHANNEL_CLOSE_RECEIVED, STATE_TX_COMMITOK_RECEIVED],
     STATE_TX_COMMITOK_RECEIVED: _IDLE_STATE,
-    STATE_TX_ROLLBACK_SENT: [STATE_TX_ROLLBACKOK_RECEIVED],
+    STATE_TX_ROLLBACK_SENT: [
+        STATE_CHANNEL_CLOSE_RECEIVED, STATE_TX_ROLLBACKOK_RECEIVED],
     STATE_TX_ROLLBACKOK_RECEIVED: _IDLE_STATE,
-    STATE_BASIC_ACK_RECEIVED: _IDLE_STATE,
-    STATE_BASIC_ACK_SENT: _IDLE_STATE,
-    STATE_BASIC_CANCEL_RECEIVED: _IDLE_STATE,
-    STATE_BASIC_CANCEL_SENT: [STATE_BASIC_CANCELOK_RECEIVED],
+    STATE_BASIC_CANCEL_SENT: [
+        STATE_CHANNEL_CLOSE_RECEIVED, STATE_BASIC_CANCELOK_RECEIVED],
     STATE_BASIC_CANCELOK_RECEIVED: _IDLE_STATE,
-    STATE_BASIC_CANCELOK_SENT: _IDLE_STATE,
     STATE_BASIC_CONSUME_SENT: [
         STATE_CHANNEL_CLOSE_RECEIVED,
         STATE_BASIC_CONSUMEOK_RECEIVED],
     STATE_BASIC_CONSUMEOK_RECEIVED: _IDLE_STATE,
-    STATE_BASIC_DELIVER_RECEIVED: [STATE_CONTENT_HEADER_RECEIVED],
-    STATE_CONTENT_HEADER_RECEIVED: [STATE_CONTENT_BODY_RECEIVED],
-    STATE_CONTENT_BODY_RECEIVED: [STATE_MESSAGE_ASSEMBLED],
     STATE_BASIC_GET_SENT: [
         STATE_CHANNEL_CLOSE_RECEIVED,
         STATE_BASIC_GETEMPTY_RECEIVED,
         STATE_BASIC_GETOK_RECEIVED],
     STATE_BASIC_GETEMPTY_RECEIVED: _IDLE_STATE,
-    STATE_BASIC_GETOK_RECEIVED: [STATE_CONTENT_HEADER_RECEIVED],
-    STATE_BASIC_NACK_RECEIVED: _IDLE_STATE,
-    STATE_BASIC_NACK_SENT: _IDLE_STATE,
-    STATE_MESSAGE_PUBLISHED: _IDLE_STATE + [
-        STATE_BASIC_ACK_RECEIVED,
-        STATE_BASIC_NACK_RECEIVED,
-        STATE_BASIC_REJECT_RECEIVED,
-        STATE_BASIC_RETURN_RECEIVED],
+    STATE_BASIC_GETOK_RECEIVED: _IDLE_STATE,
     STATE_BASIC_QOS_SENT: [
         STATE_CHANNEL_CLOSE_RECEIVED, STATE_BASIC_QOSOK_RECEIVED],
     STATE_BASIC_QOSOK_RECEIVED: _IDLE_STATE,
-    STATE_BASIC_RECOVER_SENT: [STATE_BASIC_RECOVEROK_RECEIVED],
+    STATE_BASIC_RECOVER_SENT: [
+        STATE_CHANNEL_CLOSE_RECEIVED, STATE_BASIC_RECOVEROK_RECEIVED],
     STATE_BASIC_RECOVEROK_RECEIVED: _IDLE_STATE,
-    STATE_BASIC_REJECT_RECEIVED: _IDLE_STATE,
-    STATE_BASIC_REJECT_SENT: _IDLE_STATE,
-    STATE_BASIC_RETURN_RECEIVED: [STATE_CONTENT_HEADER_RECEIVED],
-    STATE_MESSAGE_ASSEMBLED: _IDLE_STATE + [
-        STATE_BASIC_ACK_RECEIVED,
-        STATE_BASIC_ACK_SENT,
-        STATE_BASIC_NACK_SENT,
-        STATE_BASIC_NACK_RECEIVED,
-        STATE_BASIC_REJECT_SENT,
-        STATE_BASIC_REJECT_RECEIVED
-    ],
     STATE_CLOSING: [STATE_CLOSED],
     STATE_CLOSED: [STATE_CONNECTING]
 }
@@ -363,13 +343,12 @@ class Client(state.StateManager):
         self._channel: int = 0
         self._channel0: typing.Optional[channel0.Channel0] = None
         self._channel_open = asyncio.Event()
-        self._confirmation_result: typing.Dict[int, bool] = {}
         self._connected = asyncio.Event()
         self._consumers: typing.Dict[str, typing.Callable] = {}
         self._delivery_tag = 0
-        self._delivery_tags: typing.Dict[int, asyncio.Event] = {}
+        self._delivery_tags: typing.Dict[int, asyncio.Future] = {}
         self._defaults = _Defaults(locale, product)
-        self._get_future: typing.Optional[asyncio.Future] = None
+        self._get_futures: typing.Deque[asyncio.Future] = collections.deque()
         self._last_error: typing.Tuple[int, typing.Optional[str]] = (0, None)
         self._last_frame: typing.Optional[base.Frame] = None
         self._max_frame_size: typing.Optional[float] = None
@@ -411,12 +390,10 @@ class Client(state.StateManager):
             when the client fails to negotiate with the server
 
         """
-        publisher_confirms = False
         if self.is_closed and self._state not in [STATE_DISCONNECTED,
                                                   STATE_CLOSED]:
             # The connection dropped without the state being updated, which
             # leaves no legal transition to STATE_CONNECTING (#24)
-            publisher_confirms = self._publisher_confirms
             self._reset()
         try:
             await self._connect()
@@ -429,17 +406,15 @@ class Client(state.StateManager):
             self._logger.critical('Failed to connect to RabbitMQ: %s', exc)
             raise exc
         await self._open_channel()
-        if publisher_confirms:  # Cleared by the reset above, as in _reconnect
-            await self.confirm_select()
 
     async def close(self) -> None:
         """Close the client connection to the server"""
         async with self._close_lock:
+            self._publisher_confirms = False
             if self.is_closed or not self._channel0 or not self._transport:
                 self._logger.warning(
                     'Close called when connection is not open')
-                if self._state != STATE_CLOSED:
-                    self._set_state(STATE_CLOSED)
+                self._reset()
                 return
             if self._channel_open.is_set():
                 await self._send_rpc(
@@ -559,7 +534,7 @@ class Client(state.StateManager):
             queue, no_local, no_ack, exclusive, arguments,
             lambda m: self._execute_callback(messages.put, m))
         try:
-            while not self.is_closed:
+            while not self.is_closed and consumer_tag in self._consumers:
                 try:
                     msg = await asyncio.wait_for(
                         messages.get(), timeout=0.1)
@@ -570,7 +545,7 @@ class Client(state.StateManager):
         finally:
             if self._exception:
                 raise self._exception
-            if not self.is_closed:
+            if not self.is_closed and consumer_tag in self._consumers:
                 await self.basic_cancel(consumer_tag)
 
     async def publish(self,
@@ -683,9 +658,10 @@ class Client(state.StateManager):
         if isinstance(message_body, str):
             message_body = message_body.encode('utf-8')
         self._delivery_tag += 1
+        confirmation = None
         if self._publisher_confirms:
-            self._delivery_tags[self._delivery_tag] = asyncio.Event()
-        delivery_tag = self._delivery_tag
+            confirmation = self._loop.create_future()
+            self._delivery_tags[self._delivery_tag] = confirmation
         body_size = len(message_body)
 
         frames = [
@@ -719,25 +695,18 @@ class Client(state.StateManager):
                 end = int(body_size)
             frames.append(body.ContentBody(message_body[start:end]))
         self._write_frames(*frames)
-        self._set_state(STATE_MESSAGE_PUBLISHED)
 
-        if self._publisher_confirms:
+        if confirmation is not None:
             result = await self._wait_on_state(
                 STATE_BASIC_ACK_RECEIVED,
                 STATE_BASIC_NACK_RECEIVED,
                 STATE_BASIC_REJECT_RECEIVED)
             if result == STATE_CHANNEL_CLOSE_RECEIVED:
-                del self._delivery_tags[delivery_tag]
                 err = self._get_last_error()
                 exc_class = exceptions.CLASS_MAPPING.get(
                     err[0], exceptions.UnknownError)
                 raise exc_class(err[1])
-            else:
-                await self._delivery_tags[delivery_tag].wait()
-                result = self._confirmation_result[delivery_tag]
-                del self._delivery_tags[delivery_tag]
-                del self._confirmation_result[delivery_tag]
-                return result
+            return await confirmation
 
     async def qos_prefetch(self, count=0, per_consumer=True) -> None:
         """Specify the number of messages to pre-allocate for a consumer.
@@ -864,16 +833,21 @@ class Client(state.StateManager):
             raise TypeError('callback must be a callable')
         elif consumer_tag is not None and not isinstance(consumer_tag, str):
             raise TypeError('consumer_tag must be of type str')
-        consumer_tag_future = asyncio.Future()
-        self._pending_consumers.append((consumer_tag_future, callback))
-        await self._send_rpc(
-            commands.Basic.Consume(
-                0, queue, consumer_tag or '', no_local, no_ack, exclusive,
-                False, arguments),
-            STATE_BASIC_CONSUME_SENT,
-            STATE_BASIC_CONSUMEOK_RECEIVED)
-        await consumer_tag_future
-        return consumer_tag_future.result()
+        future = self._loop.create_future()
+        pending = (future, callback)
+        self._pending_consumers.append(pending)
+        try:
+            await self._send_rpc(
+                commands.Basic.Consume(
+                    0, queue, consumer_tag or '', no_local, no_ack, exclusive,
+                    False, arguments),
+                STATE_BASIC_CONSUME_SENT,
+                STATE_BASIC_CONSUMEOK_RECEIVED)
+        except Exception:
+            if pending in self._pending_consumers:
+                self._pending_consumers.remove(pending)
+            raise
+        return await future
 
     async def basic_cancel(self, consumer_tag: str = '') -> None:
         """End a queue consumer
@@ -919,16 +893,19 @@ class Client(state.StateManager):
             raise TypeError('queue must be of type str')
         elif not isinstance(no_ack, bool):
             raise TypeError('no_ack must be of type bool')
-        future = asyncio.Future()
-        self._get_future = future
-        await self._send_rpc(
-            commands.Basic.Get(0, queue, no_ack),
-            STATE_BASIC_GET_SENT,
-            STATE_BASIC_GETEMPTY_RECEIVED,
-            STATE_BASIC_GETOK_RECEIVED)
-        await future
-        self._get_future = None
-        return future.result()
+        future = self._loop.create_future()
+        self._get_futures.append(future)
+        try:
+            await self._send_rpc(
+                commands.Basic.Get(0, queue, no_ack),
+                STATE_BASIC_GET_SENT,
+                STATE_BASIC_GETEMPTY_RECEIVED,
+                STATE_BASIC_GETOK_RECEIVED)
+        except Exception:
+            if future in self._get_futures:
+                self._get_futures.remove(future)
+            raise
+        return await future
 
     async def basic_ack(self,
                         delivery_tag: int,
@@ -949,7 +926,6 @@ class Client(state.StateManager):
         elif not isinstance(multiple, bool):
             raise TypeError('multiple must be of type bool')
         self._write_frames(commands.Basic.Ack(delivery_tag, multiple))
-        self._set_state(STATE_BASIC_ACK_SENT)
 
     async def basic_nack(self,
                          delivery_tag: int,
@@ -974,7 +950,6 @@ class Client(state.StateManager):
             raise TypeError('requeue must be of type bool')
         self._write_frames(
             commands.Basic.Nack(delivery_tag, multiple, requeue))
-        self._set_state(STATE_BASIC_NACK_SENT)
 
     async def basic_reject(self,
                            delivery_tag: int,
@@ -994,7 +969,6 @@ class Client(state.StateManager):
         elif not isinstance(requeue, bool):
             raise TypeError('requeue must be of type bool')
         self._write_frames(commands.Basic.Reject(delivery_tag, requeue))
-        self._set_state(STATE_BASIC_REJECT_SENT)
 
     async def basic_publish(self) -> None:
         """This method is not implemented and the more opinionated
@@ -1436,7 +1410,7 @@ class Client(state.StateManager):
             lambda: protocol.AMQP(
                 self._on_connected,
                 self._on_disconnected,
-                self._on_frame,
+                self._process_frame,
             ), self._url.host, port,
             server_hostname=self._url.host if ssl_enabled else None,
             ssl=self._ssl_context or ssl_enabled)
@@ -1490,16 +1464,21 @@ class Client(state.StateManager):
     def _on_frame(self, channel: int, value: frame.FrameTypes) -> None:
         if channel == 0:
             return self._channel0.process(value)
-        self._last_frame = value
 
         # Reset last heartbeat timestamp since a frame was received
         self._channel0.update_last_heartbeat()
 
+        # Frames that the broker pushes can arrive while a request waits for
+        # its reply, so they wake waiters without a state transition
         if isinstance(value, commands.Basic.Ack):
             self._set_delivery_tag_result(value.delivery_tag, True)
-            self._set_state(STATE_BASIC_ACK_RECEIVED)
+            self._notify(STATE_BASIC_ACK_RECEIVED)
+        elif isinstance(value, commands.Basic.Cancel):
+            self._logger.warning('Server cancelled consumer %s',
+                                 value.consumer_tag)
+            self._consumers.pop(value.consumer_tag, None)
         elif isinstance(value, commands.Basic.CancelOk):
-            del self._consumers[value.consumer_tag]
+            self._consumers.pop(value.consumer_tag, None)
             self._set_state(STATE_BASIC_CANCELOK_RECEIVED)
         elif isinstance(value, commands.Basic.ConsumeOk):
             future, callback = self._pending_consumers.popleft()
@@ -1507,32 +1486,31 @@ class Client(state.StateManager):
             self._consumers[value.consumer_tag] = callback
             self._set_state(STATE_BASIC_CONSUMEOK_RECEIVED)
         elif isinstance(value, commands.Basic.Deliver):
-            self._set_state(STATE_BASIC_DELIVER_RECEIVED)
             self._message = message.Message(value)
         elif isinstance(value, commands.Basic.GetEmpty):
             self._set_state(STATE_BASIC_GETEMPTY_RECEIVED)
-            self._get_future.set_result(None)
+            self._get_futures.popleft().set_result(None)
         elif isinstance(value, commands.Basic.GetOk):
             self._set_state(STATE_BASIC_GETOK_RECEIVED)
             self._message = message.Message(value)
         elif isinstance(value, commands.Basic.Nack):
             self._set_delivery_tag_result(value.delivery_tag, False)
-            self._set_state(STATE_BASIC_NACK_RECEIVED)
+            self._notify(STATE_BASIC_NACK_RECEIVED)
         elif isinstance(value, commands.Basic.QosOk):
             self._set_state(STATE_BASIC_QOSOK_RECEIVED)
         elif isinstance(value, commands.Basic.RecoverOk):
             self._set_state(STATE_BASIC_RECOVEROK_RECEIVED)
         elif isinstance(value, commands.Basic.Reject):
             self._set_delivery_tag_result(value.delivery_tag, False)
-            self._set_state(STATE_BASIC_REJECT_RECEIVED)
+            self._notify(STATE_BASIC_REJECT_RECEIVED)
         elif isinstance(value, commands.Basic.Return):
-            self._set_state(STATE_BASIC_RETURN_RECEIVED)
             self._message = message.Message(value)
         elif isinstance(value, commands.Channel.Close):
             self._set_state(STATE_CHANNEL_CLOSE_RECEIVED)
             self._write_frames(commands.Channel.CloseOk())
             self._last_error = value.reply_code, value.reply_text
             self._channel_open.clear()
+            self._reset_channel_state()
             self._set_state(STATE_CHANNEL_CLOSEOK_SENT)
         elif isinstance(value, commands.Channel.CloseOk):
             self._channel_open.clear()
@@ -1543,22 +1521,24 @@ class Client(state.StateManager):
         elif isinstance(value, commands.Confirm.SelectOk):
             self._set_state(STATE_CONFIRM_SELECTOK_RECEIVED)
         elif isinstance(value, header.ContentHeader):
-            self._set_state(STATE_CONTENT_HEADER_RECEIVED)
             self._message.header = value
         elif value.name == 'ContentBody':
-            self._set_state(STATE_CONTENT_BODY_RECEIVED)
             self._message.body_frames.append(value)
             if self._message.is_complete:
-                self._set_state(STATE_MESSAGE_ASSEMBLED)
                 if isinstance(self._message.method, commands.Basic.Deliver):
                     self._execute_callback(
                         self._consumers[self._message.consumer_tag],
                         self._pop_message())
                 elif isinstance(self._message.method, commands.Basic.GetOk):
-                    self._get_future.set_result(self._pop_message())
-                else:  # This will always be Basic.Return
+                    self._get_futures.popleft().set_result(
+                        self._pop_message())
+                elif self._on_message_return:  # Always Basic.Return
                     self._execute_callback(
                         self._on_message_return, self._pop_message())
+                else:
+                    self._logger.warning('Server returned a message and no '
+                                         'return callback is registered: %r',
+                                         self._pop_message())
         elif isinstance(value, commands.Exchange.BindOk):
             self._set_state(STATE_EXCHANGE_BINDOK_RECEIVED)
         elif isinstance(value, commands.Exchange.DeclareOk):
@@ -1570,10 +1550,12 @@ class Client(state.StateManager):
         elif isinstance(value, commands.Queue.BindOk):
             self._set_state(STATE_QUEUE_BINDOK_RECEIVED)
         elif isinstance(value, commands.Queue.DeclareOk):
+            self._last_frame = value
             self._set_state(STATE_QUEUE_DECLAREOK_RECEIVED)
         elif isinstance(value, commands.Queue.DeleteOk):
             self._set_state(STATE_QUEUE_DELETEOK_RECEIVED)
         elif isinstance(value, commands.Queue.PurgeOk):
+            self._last_frame = value
             self._set_state(STATE_QUEUE_PURGEOK_RECEIVED)
         elif isinstance(value, commands.Queue.UnbindOk):
             self._set_state(STATE_QUEUE_UNBINDOK_RECEIVED)
@@ -1605,6 +1587,7 @@ class Client(state.StateManager):
             self._set_state(state.STATE_EXCEPTION, exc_class(reply_text))
 
     async def _open_channel(self) -> None:
+        self._reset_channel_state()
         self._set_state(STATE_OPENING_CHANNEL)
         self._channel += 1
         if self._channel > self._channel0.max_channels:
@@ -1613,6 +1596,21 @@ class Client(state.StateManager):
             frame.marshal(commands.Channel.Open(), self._channel))
         self._set_state(STATE_CHANNEL_OPEN_SENT)
         await self._channel_open.wait()
+        if self._publisher_confirms:  # _send_rpc can hold the lock here
+            await self._rpc(commands.Confirm.Select(),
+                            STATE_CONFIRM_SELECT_SENT,
+                            STATE_CONFIRM_SELECTOK_RECEIVED)
+
+    def _process_frame(self, channel: int, value: frame.FrameTypes) -> None:
+        """Record an error in frame processing on this client, not on the
+        event loop exception handler, which the application owns
+
+        """
+        try:
+            self._on_frame(channel, value)
+        except Exception as exc:
+            self._logger.exception('Error processing %r', value)
+            self._set_state(state.STATE_EXCEPTION, exc)
 
     def _pop_message(self) -> message.Message:
         if not self._message:
@@ -1647,12 +1645,9 @@ class Client(state.StateManager):
 
     async def _reconnect(self) -> None:
         self._logger.debug('Reconnecting to RabbitMQ')
-        publisher_confirms = self._publisher_confirms
         self._reset()
         await self._connect()
         await self._open_channel()
-        if publisher_confirms:
-            await self.confirm_select()
 
     def _reset(self) -> None:
         self._logger.debug('Resetting internal state')
@@ -1663,37 +1658,56 @@ class Client(state.StateManager):
         self._connected.clear()
         self._exception = None
         self._protocol = None
-        self._publisher_confirms = False
+        self._reset_channel_state()
+        if self._transport:
+            self._transport.close()
         self._transport = None
         self._state = STATE_CLOSED
         self._state_start = self._loop.time()
 
+    def _reset_channel_state(self) -> None:
+        """Clear the state that ends with the channel. Publishes that wait
+        on a confirmation get ``False``.
+
+        """
+        self._set_delivery_tag_result(self._delivery_tag, False)
+        self._consumers = {}
+        self._delivery_tag = 0
+        self._message = None
+        self._transactional = False
+
+    async def _rpc(self, value: frame.FrameTypes,
+                   new_state: int,
+                   *states: int) -> int:
+        """Writes the RPC frame and waits on states, returning the result
+        from :meth:`Client._wait_on_state`. Call it with the RPC lock held.
+
+        """
+        exc, result = None, 0
+        self._write_frames(value)
+        self._set_state(new_state)
+        try:
+            result = await super()._wait_on_state(
+                *states, STATE_CHANNEL_CLOSE_RECEIVED)
+        except exceptions.AIORabbitException as err:
+            exc = err
+        return await self._post_wait_on_state(result, exc, True)
+
     async def _send_rpc(self, value: frame.FrameTypes,
                         new_state: int,
                         *states: int) -> int:
-        """Writes the RPC frame, blocking other RPCs, waiting on states,
-        returning the result from :meth:`Client._wait_on_state`
+        """Blocks other RPCs while :meth:`Client._rpc` runs. Channel
+        recovery runs under the lock, so no RPC is sent on a closed channel.
 
         """
-        states = list(states) + [STATE_CHANNEL_CLOSE_RECEIVED]
-        exc, result = None, 0
         async with self._rpc_lock:
-            if not self.is_closed:
-                self._write_frames(value)
-                self._set_state(new_state)
-                try:
-                    result = await super()._wait_on_state(*states)
-                except exceptions.AIORabbitException as err:
-                    exc = err
-        return await self._post_wait_on_state(result, exc, True)
+            return await self._rpc(value, new_state, *states)
 
     def _set_delivery_tag_result(self, delivery_tag: int, ack: bool):
-        if not self._delivery_tags:
-            return
-        for tag in range(min(self._delivery_tags.keys()), delivery_tag + 1):
-            if tag in self._delivery_tags:
-                self._confirmation_result[tag] = ack
-                self._delivery_tags[tag].set()
+        for tag in [t for t in self._delivery_tags if t <= delivery_tag]:
+            future = self._delivery_tags.pop(tag)
+            if not future.done():
+                future.set_result(ack)
 
     @staticmethod
     def _validate_bool(name: str, value: typing.Any) -> None:
@@ -1726,6 +1740,8 @@ class Client(state.StateManager):
 
     def _write_frames(self, *frames: frame.FrameTypes) -> None:
         """Write one or more frames to the socket, marshalling on the way"""
+        if self.is_closed:
+            raise exceptions.ConnectionClosedException('Connection is closed')
         for value in frames:
             self._logger.debug('Writing frame: %r', value)
             self._transport.write(frame.marshal(value, self._channel))
