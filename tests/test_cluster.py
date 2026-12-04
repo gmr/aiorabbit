@@ -107,3 +107,29 @@ class ClusterTestCase(testing.ClientTestCase):
             server.close()
         self.assertTrue(self.client.is_connected)
         await self.client.queue_declare(self.uuid4(), exclusive=True)
+
+    @testing.async_test
+    async def test_close_ends_connect_after_tcp_setup(self):
+        """A cancel that arrives as the TCP connect ends must still end the
+        connect. On Python 3.11, asyncio.wait_for drops that cancel (#39)
+
+        """
+        server = await self.silent_server()
+        self.client = client.Client([self.silent_url], loop=self.loop)
+        create_connection = self.loop.create_connection
+
+        async def connect_then_cancel(*args, **kwargs):
+            result = await create_connection(*args, **kwargs)
+            self.client._connect_task.cancel()
+            return result
+
+        self.loop.create_connection = connect_then_cancel
+        try:
+            start = self.loop.time()
+            with self.assertRaises(exceptions.ConnectionClosedException):
+                await self.client.connect()
+        finally:
+            del self.loop.create_connection
+            server.close()
+        # Less than the 0.5 second handshake timeout
+        self.assertLess(self.loop.time() - start, 0.4)

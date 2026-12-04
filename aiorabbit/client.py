@@ -1526,6 +1526,10 @@ class Client(state.StateManager):
             ssl=self._ssl_context or ssl_enabled)
         self._transport, self._protocol = await asyncio.wait_for(
             future, timeout=self._connect_timeout)
+        if asyncio.current_task().cancelling():
+            # On Python 3.11, wait_for drops a cancel that arrives after the
+            # TCP connect ends. Do not start the handshake after close() (#39)
+            raise asyncio.CancelledError
         self._max_frame_size = float(self._channel0.max_frame_size)
         # A node that accepts the socket, then stalls, must time out too
         if await asyncio.wait_for(
