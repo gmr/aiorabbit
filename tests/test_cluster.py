@@ -144,8 +144,10 @@ class ClusterTestCase(testing.ClientTestCase):
         self.client = client.Client(
             [self.down_url, self.silent_url], loop=self.loop)
         create_connection = self.loop.create_connection
+        ports = []
 
         async def cancel_then_fail(*args, **kwargs):
+            ports.append(self.client._url.port)
             if self.client._url.port == 1:
                 self.client._connect_task.cancel()
                 raise ConnectionRefusedError()
@@ -161,6 +163,7 @@ class ClusterTestCase(testing.ClientTestCase):
             server.close()
         # Less than the 0.5 second handshake timeout of the next URL
         self.assertLess(self.loop.time() - start, 0.4)
+        self.assertEqual(ports, [1], 'The next URL was not tried')
         self.assertTrue(self.client.is_closed)
 
     @testing.async_test
