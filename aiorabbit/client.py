@@ -1440,8 +1440,8 @@ class Client(state.StateManager):
             STATE_TX_ROLLBACKOK_RECEIVED)
 
     async def _close(self) -> None:
-        self._status = _ConnectionStatus.CLOSING
         self._set_state(STATE_CLOSING)
+        self._status = _ConnectionStatus.CLOSING
         await self._channel0.close()
         self._transport.close()
         self._set_state(STATE_CLOSED)
