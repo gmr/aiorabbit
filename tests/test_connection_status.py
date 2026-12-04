@@ -13,6 +13,14 @@ Status = client._ConnectionStatus
 
 class ConnectionStatusTestCase(testing.ClientTestCase):
 
+    def tearDown(self) -> None:
+        try:
+            if self.client.is_closed:
+                # Release the transport of an injected terminal status
+                self.client._reset()
+        finally:
+            super().tearDown()
+
     def assert_status(self, value: Status) -> None:
         self.assertEqual(self.client._status, value)
         self.assertEqual(self.client.is_closed, value != Status.OPEN)

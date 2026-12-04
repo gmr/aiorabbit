@@ -1509,8 +1509,10 @@ class Client(state.StateManager):
         if await asyncio.wait_for(
                 self._channel0.open(self._transport),
                 timeout=max(deadline - self._loop.time(), 0)):
+            # Set the status only after the transition, which can fail
+            self._set_state(STATE_OPENED)
             self._status = _ConnectionStatus.OPEN
-            return self._set_state(STATE_OPENED)
+            return
         # To catch connection errors
         await self._wait_on_state(STATE_OPENED, lock_held=lock_held)
 
