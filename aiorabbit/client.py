@@ -534,10 +534,14 @@ class Client(state.StateManager):
 
         """
         messages = asyncio.Queue()
-        # put_nowait queues a delivery before a later cancel is processed
+
+        def on_message(msg: message.Message) -> None:
+            # put_nowait queues a delivery before a later cancel is
+            # processed. Keep the channel generation of each delivery.
+            messages.put_nowait((self._channel_generation, msg))
+
         consumer_tag = await self.basic_consume(
-            queue, no_local, no_ack, exclusive, arguments, messages.put_nowait)
-        generation = self._channel_generation
+            queue, no_local, no_ack, exclusive, arguments, on_message)
         try:
             while True:
                 # Yield the buffered messages before the generator ends
@@ -545,12 +549,12 @@ class Client(state.StateManager):
                         self.is_closed or consumer_tag not in self._consumers):
                     break
                 try:
-                    msg = await asyncio.wait_for(
+                    generation, msg = await asyncio.wait_for(
                         messages.get(), timeout=0.1)
                 except asyncio.TimeoutError:
                     continue
                 # Delivery tags end with their channel, so do not yield
-                # buffered deliveries that need an ack on a new channel
+                # buffered deliveries of a channel that is closed
                 if not no_ack and generation != self._channel_generation:
                     break
                 yield msg

@@ -217,6 +217,33 @@ class ConsumerLifecycleTestCase(LifecycleTestCase):
         self.assertEqual(received, [b'first'])
 
     @testing.async_test
+    async def test_consume_drops_delivery_of_channel_closed_at_start(self):
+        await self.connect()
+        await self.declare(self.queue)
+        await self.client.publish('', self.queue, b'first')
+        basic_consume = self.client.basic_consume
+
+        async def close_channel_before_return(*args):
+            delivered = asyncio.Event()
+            callback = args[-1]
+
+            def on_message(msg):
+                callback(msg)
+                delivered.set()
+
+            tag = await basic_consume(*args[:-1], on_message)
+            await asyncio.wait_for(delivered.wait(), 2)
+            with self.assertRaises(exceptions.NotFound):
+                await self.client.queue_declare(self.uuid4(), passive=True)
+            return tag
+
+        self.client.basic_consume = close_channel_before_return
+        received = []
+        async for msg in self.client.consume(self.queue):
+            received.append(msg.body)  # pragma: nocover
+        self.assertEqual(received, [])
+
+    @testing.async_test
     async def test_consume_ends_on_server_cancel(self):
         """D11"""
         await self.connect()
