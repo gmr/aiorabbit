@@ -119,7 +119,11 @@ class PublisherConfirmsLifecycleTestCase(LifecycleTestCase):
 
         self.client._on_frame = drop_ack
         task = asyncio.ensure_future(self.publish())
+        deadline = self.loop.time() + 2
         while not self.client._delivery_tags:
+            if task.done():
+                await task  # Raise the error of a publish that failed early
+            self.assertLess(self.loop.time(), deadline)
             await asyncio.sleep(0.01)
         await self.client.close()
         with self.assertRaises(exceptions.ConnectionClosedException):
