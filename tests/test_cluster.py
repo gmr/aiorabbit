@@ -6,7 +6,7 @@ import asyncio
 
 import yarl
 
-from aiorabbit import client
+from aiorabbit import client, exceptions
 from . import testing
 
 
@@ -86,3 +86,24 @@ class ClusterTestCase(testing.ClientTestCase):
             server.close()
         self.assertIsNone(self.client._transport)
         self.assertTrue(self.client.is_closed)
+
+    @testing.async_test
+    async def test_close_ends_pending_connect(self):
+        """A connect that close() ended must not reset a newer connection
+        when its timeout expires (#39)
+
+        """
+        server = await self.silent_server()
+        self.client = client.Client([self.silent_url], loop=self.loop)
+        try:
+            pending = self.loop.create_task(self.client.connect())
+            await asyncio.sleep(0.1)
+            await self.client.close()
+            self.client._urls = [yarl.URL(self.rabbitmq_url)]
+            await self.client.connect()
+            with self.assertRaises(exceptions.ConnectionClosedException):
+                await pending
+        finally:
+            server.close()
+        self.assertTrue(self.client.is_connected)
+        await self.client.queue_declare(self.uuid4(), exclusive=True)
