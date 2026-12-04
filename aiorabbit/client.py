@@ -380,6 +380,7 @@ class Client(state.StateManager):
         self._publisher_confirms = False
         self._rpc_lock = asyncio.Lock()
         self._close_lock = asyncio.Lock()
+        self._connect_task: typing.Optional[asyncio.Task] = None
         self._ssl_context = ssl_context
         self._transactional = False
         self._transport: typing.Optional[asyncio.Transport] = None
@@ -432,6 +433,11 @@ class Client(state.StateManager):
     async def close(self) -> None:
         """Close the client connection to the server"""
         async with self._close_lock:
+            if self._connect_task:
+                # End the pending connect, so that its error handling cannot
+                # reset a connection that opens after this close (#39)
+                self._connect_task.cancel()
+                await asyncio.wait([self._connect_task])
             if self.is_closed:
                 self._logger.warning(
                     'Close called when connection is not open')
@@ -1448,6 +1454,21 @@ class Client(state.StateManager):
         self._reset()
 
     async def _connect(self, lock_held: bool = False) -> None:
+        """Connect in a task that :meth:`close` can cancel (#39)"""
+        task = self._loop.create_task(self._connect_to_urls(lock_held))
+        self._connect_task = task
+        try:
+            await task
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise  # The caller was cancelled, not only the connect
+            raise exceptions.ConnectionClosedException(
+                'Connection closed before it opened')
+        finally:
+            if self._connect_task is task:
+                self._connect_task = None
+
+    async def _connect_to_urls(self, lock_held: bool) -> None:
         """Try each URL once, starting with the URL that connected last.
         Only network errors move to the next URL, because the other nodes
         refuse the same credentials too (#3).
@@ -1456,6 +1477,14 @@ class Client(state.StateManager):
         for attempt in range(len(self._urls), 0, -1):
             try:
                 return await self._connect_to_url(lock_held)
+            except asyncio.CancelledError:
+                # The cancelled attempt closes its own socket as its last
+                # step, also when the close() that cancelled it is
+                # cancelled before it can reset. Not when a newer connect
+                # started, because the reset then closes that one (#39)
+                if self._connect_task is asyncio.current_task():
+                    self._reset()
+                raise
             except (OSError, asyncio.TimeoutError) as exc:
                 self._logger.warning('Failed to connect to %s:%s: %r',
                                      self._url.host, self._url.port, exc)
@@ -1503,8 +1532,15 @@ class Client(state.StateManager):
             ), self._url.host, port,
             server_hostname=self._url.host if ssl_enabled else None,
             ssl=self._ssl_context or ssl_enabled)
-        self._transport, self._protocol = await asyncio.wait_for(
-            future, timeout=self._connect_timeout)
+        try:
+            self._transport, self._protocol = await asyncio.wait_for(
+                future, timeout=self._connect_timeout)
+        finally:
+            if asyncio.current_task().cancelling():
+                # On Python 3.11, wait_for drops a cancel that arrives as the
+                # TCP connect ends, and gives its result or error. Do not
+                # start the handshake or try the next URL after close() (#39)
+                raise asyncio.CancelledError
         self._max_frame_size = float(self._channel0.max_frame_size)
         # A node that accepts the socket, then stalls, must time out too
         if await asyncio.wait_for(
