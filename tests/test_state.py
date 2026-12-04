@@ -1,3 +1,6 @@
+import asyncio
+
+
 from aiorabbit import exceptions, state
 from . import testing
 
@@ -79,3 +82,13 @@ class TestCase(testing.AsyncTestCase):
         self.loop.call_soon(self.obj.set_exception, RuntimeError)
         with self.assertRaises(RuntimeError):
             await self.obj._wait_on_state(STATE_BAR)
+
+    @testing.async_test
+    async def test_cancelled_wait_is_cleared(self):
+        task = asyncio.ensure_future(self.obj._wait_on_state(STATE_FOO))
+        await asyncio.sleep(0.01)
+        self.assertTrue(self.obj._waits[STATE_FOO])
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertFalse(self.obj._waits[STATE_FOO])

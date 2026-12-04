@@ -109,22 +109,23 @@ class StateManager:
                 self._waits[state] = {}
             self._waits[state][wait_id] = asyncio.Event()
             waits.append((state, self._waits[state][wait_id]))
-        while True:
-            for state, event in waits:
-                if event.is_set():
-                    self._logger.debug(
-                        'Waiter %r wait on 0x%x: %s has finished [%r]',
-                        wait_id, state, self.state_description(state),
-                        self._exception)
-                    self._clear_waits(wait_id)
-                    if self._exception:
-                        exc = self._exception
-                        self._exception = None
-                        raise exc
-                    return state
-            if self._exception:
-                self._clear_waits(wait_id)
-                exc = self._exception
-                self._exception = None
-                raise exc
-            await asyncio.sleep(0.001)
+        try:
+            while True:
+                for state, event in waits:
+                    if event.is_set():
+                        self._logger.debug(
+                            'Waiter %r wait on 0x%x: %s has finished [%r]',
+                            wait_id, state, self.state_description(state),
+                            self._exception)
+                        if self._exception:
+                            exc = self._exception
+                            self._exception = None
+                            raise exc
+                        return state
+                if self._exception:
+                    exc = self._exception
+                    self._exception = None
+                    raise exc
+                await asyncio.sleep(0.001)
+        finally:
+            self._clear_waits(wait_id)

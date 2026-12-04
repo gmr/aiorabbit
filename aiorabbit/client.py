@@ -1523,7 +1523,8 @@ class Client(state.StateManager):
         # Frames that the broker pushes can arrive while a request waits for
         # its reply, so they wake waiters without a state transition
         if isinstance(value, commands.Basic.Ack):
-            self._set_delivery_tag_result(value.delivery_tag, True)
+            self._set_delivery_tag_result(
+                value.delivery_tag, True, value.multiple)
             self._notify(STATE_BASIC_ACK_RECEIVED)
         elif isinstance(value, commands.Basic.Cancel):
             self._logger.warning('Server cancelled consumer %s',
@@ -1549,14 +1550,15 @@ class Client(state.StateManager):
             self._set_state(STATE_BASIC_GETOK_RECEIVED)
             self._message = message.Message(value)
         elif isinstance(value, commands.Basic.Nack):
-            self._set_delivery_tag_result(value.delivery_tag, False)
+            self._set_delivery_tag_result(
+                value.delivery_tag, False, value.multiple)
             self._notify(STATE_BASIC_NACK_RECEIVED)
         elif isinstance(value, commands.Basic.QosOk):
             self._set_state(STATE_BASIC_QOSOK_RECEIVED)
         elif isinstance(value, commands.Basic.RecoverOk):
             self._set_state(STATE_BASIC_RECOVEROK_RECEIVED)
         elif isinstance(value, commands.Basic.Reject):
-            self._set_delivery_tag_result(value.delivery_tag, False)
+            self._set_delivery_tag_result(value.delivery_tag, False, False)
             self._notify(STATE_BASIC_REJECT_RECEIVED)
         elif isinstance(value, commands.Basic.Return):
             self._message = message.Message(value)
@@ -1830,10 +1832,17 @@ class Client(state.StateManager):
         if not future.done():
             future.set_result(value)
 
-    def _set_delivery_tag_result(self, delivery_tag: int, ack: bool):
-        for tag in [t for t in self._delivery_tags if t <= delivery_tag]:
-            future = self._delivery_tags.pop(tag)
-            if not future.done():
+    def _set_delivery_tag_result(self, delivery_tag: int, ack: bool,
+                                 multiple: bool = True):
+        """Give the result to the publish with the delivery tag. When
+        ``multiple`` is set, also give it to all lower delivery tags.
+
+        """
+        tags = [t for t in self._delivery_tags if t <= delivery_tag] \
+            if multiple else [delivery_tag]
+        for tag in tags:
+            future = self._delivery_tags.pop(tag, None)
+            if future is not None and not future.done():
                 future.set_result(ack)
 
     @staticmethod

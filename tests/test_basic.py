@@ -285,3 +285,51 @@ class BasicReturnTestCase(testing.ClientTestCase):
             self.client._channel, body.ContentBody(self.body))
 
         await self.test_finished.wait()
+
+
+class PublishFromConsumerTestCase(testing.ClientTestCase):
+    """Publish, run RPCs, and acknowledge from inside a consumer loop.
+    See https://github.com/gmr/aiorabbit/issues/2
+
+    """
+    COUNT = 10
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.source = self.uuid4()
+        self.destination = self.uuid4()
+        self.cleanup_queues += [self.source, self.destination]
+
+    async def republish(self, confirms=False, prefetch=0) -> None:
+        await self.connect()
+        if confirms:
+            await self.client.confirm_select()
+        await self.client.queue_declare(self.source, durable=True)
+        await self.client.queue_declare(self.destination, durable=True)
+        for value in range(self.COUNT):
+            await self.client.publish('', self.source, str(value))
+        if prefetch:
+            await self.client.qos_prefetch(prefetch)
+        received = 0
+        async for msg in self.client.consume(self.source):
+            await self.client.publish('', self.destination, msg.body)
+            await self.client.queue_declare(self.destination, passive=True)
+            await self.client.basic_ack(msg.delivery_tag)
+            received += 1
+            if received == self.COUNT:
+                break
+        message_count, _consumers = await self.client.queue_declare(
+            self.destination, passive=True)
+        self.assertEqual(message_count, self.COUNT)
+
+    @testing.async_test
+    async def test_publish_then_ack(self):
+        await self.republish()
+
+    @testing.async_test
+    async def test_publish_with_confirms_then_ack(self):
+        await self.republish(confirms=True)
+
+    @testing.async_test
+    async def test_deliveries_during_rpc(self):
+        await self.republish(prefetch=1)
