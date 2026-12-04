@@ -1477,6 +1477,12 @@ class Client(state.StateManager):
         for attempt in range(len(self._urls), 0, -1):
             try:
                 return await self._connect_to_url(lock_held)
+            except asyncio.CancelledError:
+                # The cancelled attempt closes its own socket as its last
+                # step, also when the close() that cancelled it is
+                # cancelled before it can reset (#39)
+                self._reset()
+                raise
             except (OSError, asyncio.TimeoutError) as exc:
                 self._logger.warning('Failed to connect to %s:%s: %r',
                                      self._url.host, self._url.port, exc)

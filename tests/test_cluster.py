@@ -133,3 +133,27 @@ class ClusterTestCase(testing.ClientTestCase):
             server.close()
         # Less than the 0.5 second handshake timeout
         self.assertLess(self.loop.time() - start, 0.4)
+
+    @testing.async_test
+    async def test_cancelled_close_still_closes_pending_connect(self):
+        """A cancel of close() while it waits for the connect must not
+        keep the socket of the connect open (#39)
+
+        """
+        server = await self.silent_server()
+        self.client = client.Client([self.silent_url], loop=self.loop)
+        try:
+            pending = self.loop.create_task(self.client.connect())
+            await asyncio.sleep(0.1)
+            self.assertIsNotNone(self.client._transport)
+            closing = self.loop.create_task(self.client.close())
+            await asyncio.sleep(0)  # close() now waits for the connect
+            closing.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await closing
+            with self.assertRaises(exceptions.ConnectionClosedException):
+                await pending
+        finally:
+            server.close()
+        self.assertIsNone(self.client._transport)
+        self.assertTrue(self.client.is_closed)
