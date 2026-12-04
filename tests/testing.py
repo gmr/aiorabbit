@@ -75,13 +75,17 @@ class ClientTestCase(AsyncTestCase):
 
     def tearDown(self) -> None:
         LOGGER.debug('In ClientTestCase.tearDown')
-        if not self.client.is_closed:
-            LOGGER.debug('Closing on tearDown')
-            self.loop.run_until_complete(self.client.close())
-        if self.cleanup_queues:
-            self.loop.run_until_complete(
-                asyncio.wait_for(self.delete_queues(), self.timeout))
-        super().tearDown()
+        try:
+            if not self.client.is_closed:
+                LOGGER.debug('Closing on tearDown')
+                self.loop.run_until_complete(self.client.close())
+            if self.cleanup_queues:
+                # The cleanup has its own timeout, so stop the test timer
+                self.timeout_handle.cancel()
+                self.loop.run_until_complete(
+                    asyncio.wait_for(self.delete_queues(), self.timeout))
+        finally:
+            super().tearDown()
 
     async def delete_queues(self):
         """Delete the test queues with a new connection, because the test

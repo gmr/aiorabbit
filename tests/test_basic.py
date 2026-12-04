@@ -131,6 +131,7 @@ class BasicGetTestCase(testing.ClientTestCase):
     @testing.async_test
     async def test_basic_get(self):
         queue = self.uuid4()
+        self.cleanup_queues.append(queue)
         exchange = 'amq.direct'
         routing_key = '#'
         msg_body = uuid.uuid4().bytes
@@ -148,11 +149,11 @@ class BasicGetTestCase(testing.ClientTestCase):
         self.assertEqual(result.body, msg_body)
         self.assertEqual(result.message_count, 0)
         await self.client.basic_ack(result.delivery_tag)
-        await self.client.queue_delete(queue)
 
     @testing.async_test
     async def test_basic_getok_message_count(self):
         queue = self.uuid4()
+        self.cleanup_queues.append(queue)
         exchange = 'amq.direct'
         routing_key = '#'
         msg_body = uuid.uuid4().bytes
@@ -181,8 +182,6 @@ class BasicGetTestCase(testing.ClientTestCase):
         self.assertIsInstance(result, message.Message)
         self.assertEqual(result.message_count, 0)
         await self.client.basic_reject(result.delivery_tag)
-
-        await self.client.queue_delete(queue)
 
     @testing.async_test
     async def test_basic_get_validation_errors(self):
