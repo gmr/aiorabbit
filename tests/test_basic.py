@@ -45,7 +45,7 @@ class BasicConsumeTestCase(testing.ClientTestCase):
     @testing.async_test
     async def test_consume(self):
         await self.connect()
-        await self.client.queue_declare(self.queue)
+        await self.client.queue_declare(self.queue, durable=True)
         await self.client.queue_bind(self.queue, self.exchange, '#')
         ctag = await self.client.basic_consume(
             self.queue, callback=self.on_message)
@@ -58,7 +58,7 @@ class BasicConsumeTestCase(testing.ClientTestCase):
         self.body = '-'.join([
             self.uuid4() for _i in range(0, 100000)]).encode('utf-8')
         await self.connect()
-        await self.client.queue_declare(self.queue)
+        await self.client.queue_declare(self.queue, durable=True)
         await self.client.queue_bind(self.queue, self.exchange, '#')
         ctag = await self.client.basic_consume(
             self.queue, callback=self.on_message)
@@ -69,7 +69,7 @@ class BasicConsumeTestCase(testing.ClientTestCase):
     @testing.async_test
     async def test_consume_message_pending(self):
         await self.connect()
-        await self.client.queue_declare(self.queue)
+        await self.client.queue_declare(self.queue, durable=True)
         await self.client.queue_bind(self.queue, self.exchange, '#')
         await self.client.publish(self.exchange, self.routing_key, self.body)
         ctag = await self.client.basic_consume(
@@ -87,7 +87,7 @@ class BasicConsumeTestCase(testing.ClientTestCase):
             self.test_finished.set()
 
         await self.connect()
-        await self.client.queue_declare(self.queue)
+        await self.client.queue_declare(self.queue, durable=True)
         await self.client.queue_bind(self.queue, self.exchange, '#')
         await self.client.publish(self.exchange, self.routing_key, self.body)
         ctag = await self.client.basic_consume(self.queue, callback=on_message)
@@ -134,7 +134,7 @@ class BasicGetTestCase(testing.ClientTestCase):
         routing_key = '#'
         msg_body = uuid.uuid4().bytes
         await self.connect()
-        msg_count, consumer_count = await self.client.queue_declare(queue)
+        msg_count, consumer_count = await self.client.queue_declare(queue, durable=True)
         self.assertEqual(msg_count, 0)
         self.assertEqual(consumer_count, 0)
         result = await self.client.basic_get(queue)
@@ -155,7 +155,7 @@ class BasicGetTestCase(testing.ClientTestCase):
         routing_key = '#'
         msg_body = uuid.uuid4().bytes
         await self.connect()
-        await self.client.queue_declare(queue)
+        await self.client.queue_declare(queue, durable=True)
 
         result = await self.client.basic_get(queue)
         self.assertIsNone(result)
